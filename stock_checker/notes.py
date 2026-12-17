@@ -8,6 +8,10 @@ Lives in state/ (gitignored) with the rest of your private data. Shape:
 AI grade: will AI help or hurt this company's growth?
     A  direct tailwind     B  mostly helps     C  neutral
     D  real threat, but adapting               F  likely breaks the model
+
+Management grade ("mgmt", "mgmt_why"): A+ to F-, scored with the rubric in
+stock_checker/mgmt_rubric.md (owner mindset, value drivers, returns on capital
+judged against its own kind of business, capital allocation, candor, governance).
 """
 
 import json

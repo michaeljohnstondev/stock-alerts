@@ -10,10 +10,12 @@ positions and notes.
 
 import html
 import json
+import re
 import shutil
+from datetime import datetime
 
 from .charts import chart_linker
-from .constants import REPORTS_DIR
+from .constants import REPORTS_DIR, STATE_DIR
 from .snapshot import describe, now_row
 
 _PRICES = {}  # ticker -> latest price on the page, for "since the buy"
@@ -130,8 +132,8 @@ def _arrange(first: list, mid: list, common: list, ticker: str) -> list:
     DP, Earn, Val, vs Sector, Details. first = [owned, rung, ticker, price],
     common = [zone, ai, dp, earn, val, details]."""
     owned, rung, tick, price = first
-    zone, ai, o1, o5, o20, dp, earn, val, details = common
-    return [owned, tick, price, _mini(ticker)] + mid + [zone, ai, o1, o5, o20, rung, dp, earn, val,
+    zone, ai, o1, o5, o20, mgmt, dp, earn, val, details = common
+    return [owned, tick, price, _mini(ticker)] + mid + [zone, ai, o1, o5, o20, mgmt, rung, dp, earn, val,
                                          _sector_cell(ticker), details]
 
 def _mini(ticker: str) -> str:
@@ -208,6 +210,9 @@ canvas.mini{display:block;width:170px;height:34px}
 color:var(--fg);border:1px solid var(--line);border-radius:999px;padding:3px 10px;cursor:pointer}
 .rng button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 canvas.big{display:block;width:100%;height:300px} #ohlc{min-height:1.4em}
+.ov{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:6px 18px 14px;margin:12px 0;
+font-size:14.5px;line-height:1.5} .ov h3{font-size:15px;margin:16px 0 4px} .ov ul{margin:4px 0;padding-left:20px}
+.ov li{margin:3px 0} .ov .when{color:var(--mute);font-size:12.5px;margin-top:10px}
 .find{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 0 4px}
 .find input{font:inherit;font-size:16px;width:100%;box-sizing:border-box;padding:8px 12px;border-radius:10px;
 border:1px solid var(--line);background:var(--card);color:var(--fg)}
@@ -230,8 +235,9 @@ function eachRow(fn){[].forEach.call(document.querySelectorAll('section'),functi
 [].forEach.call(s.querySelectorAll('tr[data-k]'),function(r){fn(s,k,r)});});}
 function render(){var on=document.querySelector('.tabs button.on[data-f]'),f=on?on.dataset.f:'all';
 [].forEach.call(document.querySelectorAll('.tabs button[data-f]'),function(b){var c=0,g=b.dataset.f;
-eachRow(function(s,k,r){if(match(g,k,r)&&keep(k,r))c++;});b.querySelector('.n').textContent=c;});
+eachRow(function(s,k,r){if(match(g,k,r)&&keep(k,r))c++;});var nb=b.querySelector('.n');if(nb)nb.textContent=c;});
 eachRow(function(s,k,r){r.style.display=shown(f,k,r)?'':'none';});
+var ov=document.getElementById('ov');if(ov)ov.style.display=(f==='overview'&&!Q)?'':'none';
 [].forEach.call(document.querySelectorAll('section'),function(s){
 var n=0;[].forEach.call(s.querySelectorAll('tr[data-k]'),function(r){if(r.style.display!=='none')n++;});
 s.style.display=n?'':'none';});
@@ -310,6 +316,46 @@ def _tk(t: str) -> str:
     return f'<a class="tk" href="cards/{_e(t)}.html" target="_blank">{_e(t)}</a>'
 
 
+OVERVIEW_FILE = STATE_DIR / "radar_overview.md"
+
+
+def _inline(s: str) -> str:
+    s = _e(s)
+    s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
+    s = re.sub(r"\[\[([A-Z][A-Z.\-]{0,6})\]\]", lambda m: _tk(html.unescape(m.group(1))), s)
+    return re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2" target="_blank">\1</a>', s)
+
+
+def _overview() -> str:
+    """The RADAR write-up (state/radar_overview.md) as the Overview tab.
+    Markdown-lite: "## " headings, "- " bullets, **bold**, [[TICKER]] card
+    links, [text](url). Empty when there's no file."""
+    try:
+        text = OVERVIEW_FILE.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    out, in_list = [], False
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("- "):
+            if not in_list:
+                out.append("<ul>")
+                in_list = True
+            out.append(f"<li>{_inline(s[2:])}</li>")
+            continue
+        if in_list:
+            out.append("</ul>")
+            in_list = False
+        if s.startswith("#"):
+            out.append(f"<h3>{_inline(s.lstrip('#').strip())}</h3>")
+        elif s:
+            out.append(f"<p>{_inline(s)}</p>")
+    if in_list:
+        out.append("</ul>")
+    when = datetime.fromtimestamp(OVERVIEW_FILE.stat().st_mtime).strftime("%b %d %I:%M %p")
+    return f'<div id="ov" class="ov">{"".join(out)}<div class="when">RADAR overview written {when}</div></div>'
+
+
 # AI grade -> a number that sorts: A+ highest, F lowest
 _GRADE = {"A": 12, "B": 9, "C": 6, "D": 3, "F": 0}
 
@@ -347,6 +393,7 @@ def _common(item: dict) -> list:
     return [_td("" if zone is None else zone, "" if zone is None else zone, "num"),
             _td(_e(ai), _grade_v(ai), ai_cls),
             _grade_td(item.get("o1")), _grade_td(item.get("o5")), _grade_td(item.get("o20")),
+            _grade_td(item.get("mgmt"), item.get("mgmt_why")),
             _td(_e(dp_txt), sc or "", dp_cls),
             _td(_e(earn_txt.strip()), du if du is not None else 999, earn_cls),
             _td(_e(val_txt), val.get("score", "") if grade else "",
@@ -354,11 +401,13 @@ def _common(item: dict) -> list:
             f'<td class="tags">{_e(detail)}</td>']
 
 
-def _grade_td(g) -> str:
-    """An A-F grade cell, colored like AI: A-B green, C plain, D-F red."""
+def _grade_td(g, why=None) -> str:
+    """An A-F grade cell, colored like AI: A-B green, C plain, D-F red.
+    why, if given, shows on hover."""
     g = g or ""
     cls = "g-a" if g[:1] in ("A", "B") else "g-d" if g and g[:1] in "DF" else ""
-    return _td(_e(g), _grade_v(g), cls)
+    td = _td(_e(g), _grade_v(g), cls)
+    return td.replace("<td ", f'<td title="{_e(why)}" ', 1) if why else td
 
 
 def _first(item: dict) -> list:
@@ -436,7 +485,7 @@ COLS = ["Zone", "AI", "DP", "Earn", "Val", "Details"]
 def _table(rows: list, side: str) -> str:
     mid = {"zone": ["Move", "Off high"],
            "owned": ["Position", "P/L", "Next sell"]}.get(side, ["Target", "Ladder"])
-    cols = ["Owned", "Ticker", "Price", "6 mo"] + mid + ["Zone", "AI", "O-1", "O-5", "O-20", "Rung", "DP", "Earn", "Val",
+    cols = ["Owned", "Ticker", "Price", "6 mo"] + mid + ["Zone", "AI", "O-1", "O-5", "O-20", "Mgmt", "Rung", "DP", "Earn", "Val",
                                                     "vs Sector", "Details"]
     head = "".join(f"<th>{h}</th>" for h in cols)
     return f'<div class="wrap"><table><tr>{head}</tr>{"".join(rows)}</table></div>'
@@ -490,6 +539,8 @@ def _card(t: str, entry: dict, note: dict | None, pos, stale) -> str:
         for key, label in (("o1", "O-1 - a year out"), ("o5", "O-5 - five years out"), ("o20", "O-20 - twenty years out")):
             if note.get(key):
                 bits.append(f'<p><b>{label}: {_e(note[key])}</b> - {_e(note.get(key + "_why", ""))}</p>')
+        if note.get("mgmt"):
+            bits.append(f'<p><b>Management: {_e(note["mgmt"])}</b> - {_e(note.get("mgmt_why", ""))}</p>')
         if note.get("outlook"):
             bits.append(f'<p><b>Outlook:</b> {_e(note["outlook"])}</p>')
     else:
@@ -538,6 +589,38 @@ def _big_chart(t: str) -> str:
             f'<canvas id="big" class="big" data-t="{_e(t)}"></canvas><div id="ohlc" class="meta"></div>')
 
 
+def _catalog(seen: list, sections: list, notes: dict, timestamp: str) -> str:
+    """cards/index.html: every card A-Z under a letter bar, with price, zone,
+    AI grade and whether you own it."""
+    info = {}
+    for _, _, items in sections:
+        for it in items:
+            info.setdefault(it["ticker"], it)
+    groups = {}
+    for t in sorted(seen):
+        groups.setdefault(t[0], []).append(t)
+    bar = " ".join(f'<a href="#L{c}">{c}</a>' for c in groups)
+    body = []
+    for c, ts in groups.items():
+        rows = []
+        for t in ts:
+            it, ai = info.get(t, {}), (notes.get(t) or {}).get("ai", "")
+            zone = it.get("zone")
+            own = f'<span class="above">$ {_HELD[t]:g}</span>' if t in _HELD else ""
+            rows.append(f'<tr class="{_ox(t).strip()}"><td><a class="tk" href="{_e(t)}.html">{_e(t)}</a></td>'
+                        f'<td class="num">${it.get("price", 0):.2f}</td>'
+                        f'<td class="num">{"" if zone is None else f"Z{zone}"}</td>'
+                        f'<td class="{"g-a" if ai[:1] in ("A", "B") and ai else "g-d" if ai[:1] in ("D", "F") and ai else ""}">{_e(ai)}</td>'
+                        f'<td>{own}</td></tr>')
+        body.append(f'<h2 id="L{c}">{c}</h2><div class="wrap"><table>{"".join(rows)}</table></div>')
+    return (f'<!doctype html><html><head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<title>Cards A-Z</title><style>{CSS}.az{{position:sticky;top:0;background:var(--bg);padding:8px 0;'
+            f'font-size:16px;word-spacing:6px;z-index:5}} .az a{{font-weight:600}} table{{width:auto}}</style>'
+            f'</head><body><main><h1>Cards A&ndash;Z</h1><p class="meta">{len(seen)} tickers, run {_e(timestamp)}. '
+            f'<a href="../latest.html">&larr; report</a></p><div class="az">{bar}</div>{"".join(body)}</main></body></html>')
+
+
 def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
                       holdings: dict, stale_fn, timestamp: str):
     """header: lines of text. sections: [(title, kind, items)] - kind is
@@ -558,6 +641,7 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
         for it in items:
             n = notes.get(it["ticker"]) or {}
             it["ai"], it["o1"], it["o5"], it["o20"] = n.get("ai"), n.get("o1"), n.get("o5"), n.get("o20")
+            it["mgmt"], it["mgmt_why"] = n.get("mgmt"), n.get("mgmt_why")
 
     # each ticker's rung, for the zone rows: deepest hit, else nearest approaching
     hit, near = {}, {}
@@ -611,12 +695,15 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
             # your positions: card links too, but not counted in "All"
             counts["owned"] = len(items)
 
+    ov = _overview()
     tabs = [("all", "All"), ("cheaper", "Cheaper"), ("recovering", "Climbing")] + \
            [(f"r{n}", "&#9733;" * n) for n in (5, 4, 3, 2, 1)] + [("sell", "Sells"), ("owned", "Owned")]
     total = sum(v for k, v in counts.items() if not k.startswith("r") and k != "owned")
+    first = "overview" if ov else "all"  # the RADAR write-up opens first when there is one
     tab_html = '<div class="find"><input id="q" type="search" placeholder="Find ticker" ' \
-        'autocomplete="off" autocapitalize="characters" spellcheck="false"></div><div class="tabs">' + "".join(
-        f'<button data-f="{f}"{" class=on" if f == "all" else ""}>{label}'
+        'autocomplete="off" autocapitalize="characters" spellcheck="false"></div><div class="tabs">' \
+        + ('<button data-f="overview" class=on>Overview</button>' if ov else "") + "".join(
+        f'<button data-f="{f}"{" class=on" if f == first else ""}>{label}'
         f'<span class="n">{total if f == "all" else counts.get(f, 0)}</span></button>'
         for f, label in tabs) + '<button id="newonly" class="tog">New only</button>' \
         + ('<button id="hideox" class="tog ox-t">Hide pink</button>' if _HEAVY else "") \
@@ -647,6 +734,7 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
             f'{card}<p class="meta">as of run {_e(timestamp)}</p></main>'
             f'<script>var C={data},L={json.dumps(lines)},MINI={MINI_DAYS};{CHART_JS}</script></body></html>',
             encoding="utf-8")
+    (card_dir / "index.html").write_text(_catalog(seen, sections, notes, timestamp), encoding="utf-8")
     mini = {t: _BARS[t][-MINI_DAYS:] for t in seen if t in _BARS}
     page = (f'<!doctype html><html><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -654,8 +742,8 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
             + banner + f'<h1>Stock Ratings</h1><div class="meta">'
             + "".join(f"<div>{_e(h)}</div>" for h in header)
             + '<div>&#9733; = rung (&#9733;&#9733;&#9733;&#9733; = rung 4, &#9733;&#9733;&#9733;&#9733;&#9733; = watch price). Click a ticker for its card,'
-              ' a column header to sort (again to reverse).</div>'
-            + "</div>" + tab_html + "".join(body)
+              ' a column header to sort (again to reverse). <a href="cards/index.html" target="_blank">All cards A&ndash;Z &rarr;</a></div>'
+            + "</div>" + tab_html + ov + "".join(body)
             + f"</main><script>{JS}</script><script>var C={json.dumps(mini)},L=[],MINI={MINI_DAYS};"
             + CHART_JS + "</script></body></html>")
     path = REPORTS_DIR / f"ratings_{timestamp}.html"
