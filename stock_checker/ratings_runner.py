@@ -290,8 +290,14 @@ def run_report() -> tuple:
     reset_api_counter()
     reset_earnings_calendar_cache()
 
-    rated_tickers = list(ratings.keys())
-    print(f"\n  Fetching data for {len(rated_tickers)} rated stocks...")
+    # Quality bench: D/F in value or management sits out the price scan
+    # until an audit says otherwise (stock_checker/quality.py)
+    from . import quality
+    _h = load_holdings()
+    _held = set(_h.get("positions", {})) | set(_h.get("manual", {}))
+    rated_tickers, benched = quality.to_scan(ratings, _held)
+    print(f"\n  Fetching data for {len(rated_tickers)} rated stocks"
+          f" ({len(benched)} benched for quality)...")
 
     # Prefetch earnings calendar
     earnings_calendar = fetch_earnings_calendar()
@@ -336,6 +342,9 @@ def run_report() -> tuple:
     market_trends = get_market_trend(config)
     market_context = get_market_context()
 
+    q_info = quality.update(ticker_data, ratings, load_notes(), _held)
+    bench_now = {t for t, v in quality.load().items() if v.get("benched")}
+
     mutes = load_mutes()
     snoozes = load_snoozes()
     hidden = {}  # snoozed group -> tickers kept off the buy side
@@ -359,6 +368,8 @@ def run_report() -> tuple:
     all_evals = []
 
     for ticker, data in ratings.items():
+        if ticker in bench_now:
+            continue
         td = ticker_data.get(ticker, {})
         price = td.get("price")
         if price is None:
@@ -512,6 +523,7 @@ def run_report() -> tuple:
         zone_climbs=zone_climbs,
         dead=dead,
         holdings=holdings,
+        quality=q_info,
     )
     path, text = write_ratings_report(**report_args)
     full_path, _ = write_ratings_report(**report_args, only_new=False)
@@ -675,7 +687,7 @@ def write_ratings_report(buy_alerts, buy_near,
                           market_trends, market_context,
                           dp_as_of=None, snoozes=None, hidden=None,
                           zone_entries=None, zone_climbs=None, dead=None, holdings=None,
-                          only_new=True) -> tuple:
+                          quality=None, only_new=True) -> tuple:
     """Write the ratings report.
 
     only_new=True: flagged lines only - what is new or deeper since last run.
@@ -737,6 +749,18 @@ def write_ratings_report(buy_alerts, buy_near,
     if dead and (dead["auto"] or dead["hand"]):
         L.append(f"    Broken:   {dead['auto']} auto ladders through their floor"
                  f" (python roll_ladders.py), {dead['hand']} hand-set to review")
+    if quality:
+        # the bench is never silent: count, who moved, and who is due an audit
+        bits = [f"{quality['benched']} benched (D/F in Val or Mgmt; held, hand-set and 5-stars exempt)"]
+        if quality["back"]:
+            bits.append(f"back in: {' '.join(quality['back'][:15])}")
+        if quality["new"] and len(quality["new"]) <= 15:
+            bits.append(f"newly benched: {' '.join(quality['new'])}")
+        L.append(f"    Quality:  {' - '.join(bits)}")
+        if quality["mgmt_due"]:
+            md = quality["mgmt_due"]
+            L.append(f"    Audit:    management grades older than 6 months for {len(md)}:"
+                     f" {' '.join(md[:20])}{' ...' if len(md) > 20 else ''} - say RADAR to re-grade")
     L.append("")
 
     # ==================== BUYS ====================
