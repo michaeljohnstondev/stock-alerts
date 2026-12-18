@@ -1,6 +1,9 @@
-"""Quality bench: names with a D or F in value or management sit out the
-price scan, without losing their ladders, and get audited on a schedule so a
-better quarter or a new CEO can bring them back.
+"""Quality bench: names sit out the price scan, without losing their ladders,
+when they fail BOTH doors - the business door (return on capital at or above
+its hurdle, from fundamentals.py) and the product door (product grade A/B in
+the notes; ungraded = no verdict, never a fail) - or when management
+grades D/F. Price never benches a stock: an expensive great company waits on
+its ladder instead. (Changed 2026-12-17 from "D/F in Val or Mgmt".)
 
     Value (Val grade, from fundamentals):  re-checked every VAL_DAYS (a quarter -
         fundamentals only move when a company reports). Automatic: a benched
@@ -80,12 +83,24 @@ def update(ticker_data: dict, ratings: dict, notes: dict, held: set) -> dict:
         if val.get("grade"):
             v = q.setdefault(t, {})
             v["val"], v["val_score"], v["val_audited"] = val["grade"], val.get("score"), today
+    from . import fundamentals
+    fund = fundamentals.load()
     for t, e in ratings.items():
         v = q.setdefault(t, {})
-        v["mgmt"] = (notes.get(t) or {}).get("mgmt") or None
+        n = notes.get(t) or {}
+        v["mgmt"] = n.get("mgmt") or None
+        f = fund.get(t) or {}
+        roc, hurdle = (f.get("now") or {}).get("roc"), f.get("hurdle")
+        if f.get("fetched"):
+            v["val_audited"] = max(v.get("val_audited") or "", f["fetched"])
+        # doors: None = no data, which is never a fail
+        biz_ok = None if roc is None or hurdle is None else roc >= hurdle
+        prod = n.get("product")   # no product grade yet = no verdict (AI grade isn't a product grade)
+        prod_ok = None if not prod else prod[:1].upper() in "AB"
+        v["business_ok"], v["product_ok"] = biz_ok, prod_ok
         why = []
-        if bad(v.get("val")):
-            why.append(f'Val {v["val"]}({v.get("val_score")})')
+        if biz_ok is False and prod_ok is False:
+            why.append(f'RoC {roc * 100:.0f}% < {hurdle * 100:.0f}% and product {prod}')
         if bad(v.get("mgmt")):
             why.append(f'Mgmt {v["mgmt"]}')
         v["benched"] = bool(why) and not exempt(e, t in held)

@@ -22,6 +22,9 @@ _PRICES = {}  # ticker -> latest price on the page, for "since the buy"
 _HELD = {}    # ticker -> shares you own, for the Owned column
 _PE = {}      # ticker -> (forward P/E, sector median forward P/E)
 _BARS = {}    # ticker -> a year of daily candles, for the charts
+_FUND = {}    # ticker -> state/fundamentals.json entry
+_FMED = {}    # sector -> {"pe": median, "cash_pe": median, "growth": median}
+_PRODUCT = {}  # ticker -> (product grade, why) from notes
 MINI_DAYS = 126  # the row chart: about six months of trading days
 
 
@@ -139,6 +142,115 @@ def _sector_select(sections: list) -> tuple:
     return f'<select id="sec" title="Show one sector">{"".join(opts)}</select>', gaps
 
 
+def _load_fundamentals(notes: dict):
+    import statistics
+    from . import fundamentals
+    _FUND.clear()
+    _FUND.update({t: f for t, f in fundamentals.load().items() if f.get("now")})
+    by = {}
+    for f in _FUND.values():
+        n, sec = f["now"], f.get("sector")
+        for k in ("pe", "cash_pe", "growth"):
+            if sec and n.get(k) is not None and (k == "growth" or n[k] > 0):
+                by.setdefault(sec, {}).setdefault(k, []).append(n[k])
+    _FMED.clear()
+    for sec, d in by.items():
+        _FMED[sec] = {k: statistics.median(v) for k, v in d.items() if len(v) >= 5}
+    _PRODUCT.clear()
+    _PRODUCT.update({t: (n.get("product"), n.get("product_why")) for t, n in notes.items() if n.get("product")})
+
+
+def _pct(x):
+    return f"{x * 100:.0f}%"
+
+
+def _fund_cells(ticker: str) -> list:
+    """RoC, P/E, Cash P/E, Growth, Product - each colored against its sector."""
+    f = _FUND.get(ticker)
+    pg, pwhy = _PRODUCT.get(ticker, (None, None))
+    product = _grade_td(pg, pwhy)
+    if not f:
+        return [_td("", "")] * 4 + [product]
+    n, sec, hurdle = f["now"], f.get("sector"), f.get("hurdle") or 0.10
+    med = _FMED.get(sec, {})
+    roc = n.get("roc")
+    roc_name = "Return on equity" if f.get("fin") else "Return on capital"
+    roc_td = _td("", "") if roc is None else (
+        f'<td data-v="{roc:.3f}" class="{"g-a" if roc >= hurdle + 0.05 else "g-d" if roc < hurdle else ""}" '
+        f'title="{roc_name} {_pct(roc)} vs {_pct(hurdle)} hurdle">{_pct(roc)}</td>')
+
+    def multiple(key, label):
+        x = n.get(key)
+        if not x:
+            return _td("", 9999)
+        m = med.get(key)
+        cls = "" if not m else "g-a" if x < 0.8 * m else "g-d" if x > 1.25 * m else ""
+        tip = f'{label} {x:.0f}' + (f' vs {_e(sec)} median {m:.0f}' if m else "")
+        if key == "cash_pe" and n.get("pe") and x < 0.75 * n["pe"]:
+            tip += " - well below P/E: profits going into growth"
+        if key == "cash_pe" and n.get("pe") and x > 1.33 * n["pe"]:
+            tip += " - above P/E: profits flattered (stock pay or one-offs)"
+        return f'<td data-v="{x:.1f}" class="num {cls}" title="{tip}">{x:.0f}</td>'
+
+    g = n.get("growth")
+    if g is None:
+        g_td = _td("", -999)
+    else:
+        arrow = {"up": " &#9650;", "down": " &#9660;"}.get(n.get("accel"), "")
+        m = med.get("growth")
+        cls = "g-a" if g >= max(0.10, m or 0) else "g-d" if g < 0 else ""
+        lq = n.get("last_q_growth")
+        tip = f"3-yr revenue trend {_pct(g)}/yr" + (f", latest quarter {_pct(lq)} vs a year earlier" if lq is not None else "")
+        g_td = f'<td data-v="{g:.3f}" class="num {cls}" title="{tip}">{_pct(g)}{arrow}</td>'
+    return [roc_td, multiple("pe", "P/E"), multiple("cash_pe", "Cash P/E"), g_td, product]
+
+
+def _fund_trend(ticker: str) -> str:
+    """The card's table: yearly, recent quarters and last 12 months."""
+    f = _FUND.get(ticker)
+    if not f:
+        return ""
+
+    def money(x):
+        return "&ndash;" if x is None else f"${x / 1e9:,.1f}B" if abs(x) >= 1e9 else f"${x / 1e6:,.0f}M"
+
+    def pct(x):
+        return "&ndash;" if x is None else _pct(x)
+
+    def num(x):
+        return "&ndash;" if not x else f"{x:.0f}"
+
+    cols = f["years"] + [f["now"]]
+    q = f.get("quarters") or []
+
+    def arrow(key, better_up=True):
+        a, b = (q[-1].get(key) if q else None), (q[-2].get(key) if len(q) > 1 else None)
+        if a is None or b is None or a == b:
+            return ""
+        up = a > b
+        good = up == better_up
+        return f' <span class="{"above" if good else "below"}">{"&#9650;" if up else "&#9660;"}</span>'
+
+    roc_name = "Return on equity" if f.get("fin") else "Return on capital"
+    rows = [("Revenue", "revenue", money, True), ("Earning power", "earning_power", money, True),
+            (roc_name, "roc", pct, True), ("P/E", "pe", num, False), ("Cash P/E", "cash_pe", num, False),
+            ("Revenue growth", "growth", pct, True)]
+    head = "<tr><th></th>" + "".join(f"<th>{_e(c['period'])}</th>" for c in cols) + "<th>Quarters</th></tr>"
+    body = ""
+    for label, key, fmt, up in rows:
+        qtxt = " &rarr; ".join(fmt(x.get(key)) for x in q[-4:]) if key not in ("pe", "cash_pe") else ""
+        if qtxt:
+            qtxt += arrow(key, up)
+        body += (f"<tr><td>{label}</td>" + "".join(f'<td class="num">{fmt(c.get(key))}</td>' for c in cols)
+                 + f'<td class="tags">{qtxt}</td></tr>')
+    qhead = " &rarr; ".join(_e(x["period"]) for x in q[-4:])
+    note = (f'<p class="tags">Hurdle {_pct(f.get("hurdle") or 0.1)} (10-yr Treasury + risk). Earning power = cash from '
+            f'operations minus upkeep spending and stock pay, plus the investment part of R&amp;D. '
+            f'Quarters: {qhead} (single quarters; growth vs a year earlier; &#9650;&#9660; vs the quarter before). '
+            f'Updated {_e(f.get("fetched"))}.</p>')
+    return (f'<div class="lbl">Fundamentals</div><div class="wrap"><table>{head}{body}</table></div>{note}')
+
+
 def _sector_cell(ticker: str) -> str:
     v = _PE.get(ticker)
     if not v:
@@ -152,12 +264,12 @@ def _sector_cell(ticker: str) -> str:
 
 def _arrange(first: list, mid: list, common: list, ticker: str) -> list:
     """Column order: Owned, Ticker, Price, <section columns>, Zone, AI, Rung,
-    DP, Earn, Val, vs Sector, Details. first = [owned, rung, ticker, price],
+    DP, Earn, RoC, P/E, Cash P/E, Growth, Product, Details. first = [owned, rung, ticker, price],
     common = [zone, ai, dp, earn, val, details]."""
     owned, rung, tick, price = first
     zone, ai, o1, o5, o20, mgmt, dp, earn, val, details = common
-    return [owned, tick, price, _mini(ticker)] + mid + [zone, ai, o1, o5, o20, mgmt, rung, dp, earn, val,
-                                         _sector_cell(ticker), details]
+    return [owned, tick, price, _mini(ticker)] + mid + [zone, ai, o1, o5, o20, mgmt, rung, dp, earn] \
+        + _fund_cells(ticker) + [details]
 
 def _mini(ticker: str) -> str:
     """Six months of daily candles, drawn by the page's script when scrolled
@@ -220,7 +332,7 @@ details:target{outline:2px solid var(--acc)}
 border-radius:999px;padding:5px 12px;cursor:pointer}
 .tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 .tabs .n{opacity:.7;margin-left:4px}
-.tabs .tog{margin-left:auto} #tabt{display:none;margin:0 0 8px} @media(max-width:700px){.tabs .tog{margin-left:0} #tabt{display:inline-block}} .tabs[hidden]{display:none} .tabs .tog+.tog{margin-left:0} .tabs .tog.on{background:var(--warn);border-color:var(--warn);color:#fff}
+.tabs .tog{margin-left:auto} #tabh{display:none;margin:4px 0 8px} @media(max-width:700px){.tabs .tog{margin-left:0} #tabh{display:block}} .tabs[hidden]{display:none} .tabs .tog+.tog{margin-left:0} .tabs .tog.on{background:var(--warn);border-color:var(--warn);color:#fff}
 .tabs .ox-t{border-color:#d93025} .tabs .ox-t.on{background:#d93025;border-color:#d93025}
 .overexp{position:relative;border:2px solid #d93025;border-radius:12px;padding:12px 40px 12px 16px;
 margin:12px 0 4px;font-size:14px}
@@ -257,7 +369,7 @@ var NEW=false;try{NEW=localStorage.getItem('newOnly')==='1'}catch(e){}
 function match(f,k,r){return (f==='all'&&k!=='owned')||f===k||(f.charAt(0)==='r'&&k==='buy'&&r.dataset.r===f.slice(1));}
 // "Hide pink" drops lines in your overexposed sectors; your own positions stay
 var OX=false;try{OX=localStorage.getItem('hideOx')==='1'}catch(e){}
-// grade toggles: AI / Mgmt / Val, each all -> B or better -> A only (D/F are benched
+// grade toggles: AI / Mgmt / Product, each all -> B or better -> A only (D/F are benched
 // in the scanner already); positions never hidden
 var GL=['all','B or better','A only'],GR={ai:0,mg:0,va:0};try{GR=JSON.parse(localStorage.getItem('gradeMin'))||GR}catch(e){}
 function low(g,lv){var c=(g||'').charAt(0);return !!c&&((lv>=1&&'CDF'.indexOf(c)>=0)||(lv>=2&&c==='B'));}
@@ -491,7 +603,7 @@ def _event_page(m: dict) -> str:
 # the bar's toggle: 7 days -> Today (today's rows + just reported) -> Hidden; remembered
 _KEY_JS = """<script>(function(){var b=document.getElementById('tabt'),t=document.querySelector('.tabs');
 if(!b||!t)return;var phone=matchMedia('(max-width:700px)').matches,o=localStorage.getItem('tabsOpen');
-var open=phone?o==='1':true;function set(){t.hidden=!open;b.classList.toggle('on',open);}
+var open=phone?o==='1':true;function set(){t.hidden=!open;b.classList.toggle('on',open);b.textContent=open?'Hide':'Show';}
 b.onclick=function(){open=!open;localStorage.setItem('tabsOpen',open?'1':'0');set();};set();})();</script><script>document.querySelectorAll('.keyb').forEach(function(b){var k=b.dataset.k,
 el=document.querySelector('.'+k),on=localStorage.getItem('key_'+k)==='1';function set(){el.hidden=!on;
 b.classList.toggle('on',on);localStorage.setItem('key_'+k,on?'1':'0');}b.onclick=function(){on=!on;set();};set();});</script>"""
@@ -645,7 +757,7 @@ def _audit_line() -> str:
     parts = [
         ("Mgmt", span([n.get("mgmt_audited") for n in notes.values() if n.get("mgmt")], quality.MGMT_DAYS)),
         ("AI", span([n.get("updated") for n in notes.values() if n.get("ai")], STALE_DAYS)),
-        ("Val", span([v.get("val_audited") for v in q.values() if v.get("val")], quality.VAL_DAYS)),
+        ("Fundamentals", span([v.get("val_audited") for v in q.values() if v.get("val_audited")], quality.VAL_DAYS)),
     ]
     try:  # the rates-up / rates-down stock lists behind the event pages
         rp = json.loads(RATE_PLAYS_FILE.read_text(encoding="utf-8"))
@@ -790,8 +902,8 @@ COLS = ["Zone", "AI", "DP", "Earn", "Val", "Details"]
 def _table(rows: list, side: str) -> str:
     mid = {"zone": ["Move", "Off high"],
            "owned": ["Position", "P/L", "Next sell"]}.get(side, ["Target", "Ladder"])
-    cols = ["Owned", "Ticker", "Price", "6 mo"] + mid + ["Zone", "AI", "O-1", "O-5", "O-20", "Mgmt", "Rung", "DP", "Earn", "Val",
-                                                    "vs Sector", "Details"]
+    cols = ["Owned", "Ticker", "Price", "6 mo"] + mid + ["Zone", "AI", "O-1", "O-5", "O-20", "Mgmt", "Rung", "DP", "Earn",
+                                                    "RoC", "P/E", "Cash P/E", "Growth", "Product", "Details"]
     head = "".join(f"<th>{h}</th>" for h in cols)
     return f'<div class="wrap"><table><tr>{head}</tr>{"".join(rows)}</table></div>'
 
@@ -846,11 +958,14 @@ def _card(t: str, entry: dict, note: dict | None, pos, stale) -> str:
                 bits.append(f'<p><b>{label}: {_e(note[key])}</b> - {_e(note.get(key + "_why", ""))}</p>')
         if note.get("mgmt"):
             bits.append(f'<p><b>Management: {_e(note["mgmt"])}</b> - {_e(note.get("mgmt_why", ""))}</p>')
+        if note.get("product"):
+            bits.append(f'<p><b>Product: {_e(note["product"])}</b> - {_e(note.get("product_why", ""))}</p>')
         if note.get("outlook"):
             bits.append(f'<p><b>Outlook:</b> {_e(note["outlook"])}</p>')
     else:
         bits.append('<p class="stale">No research note yet - ask Claude about it.</p>')
 
+    bits.append(_fund_trend(t))
     src = "auto ($)" if entry.get("source") == "auto" else "hand-reviewed"
     lad = f' &middot; ladder L{entry["ladder"]}' if entry.get("ladder", 1) > 1 else ""
     bits.append(f'<div class="lbl">Buy ladder - updated {_e(entry.get("updated", "?"))}, {src}{lad}</div>')
@@ -966,6 +1081,7 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
         for it in items:
             _PRICES[it["ticker"]] = it["price"]
     _load_sector_pe()
+    _load_fundamentals(notes)
     _HELD.clear()
     _HELD.update({tk: v[0] for tk, v in holdings.get("positions", {}).items()})
 
@@ -989,7 +1105,7 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
             # zone moves are news by definition; ladder lines only when flagged
             n = ' data-n="1"' if zone or it.get("escalated") else ""
             ox = ' class="ox"' if _ox(it["ticker"]) else ""
-            val_g = (it.get("value") or {}).get("grade") or ""
+            val_g = _PRODUCT.get(it["ticker"], ("",))[0] or ""
             grades = (f' data-sec="{_e(_sector_of(it["ticker"]) or "")}"'
                       f' data-ai="{_e(it.get("ai") or "")}" data-mg="{_e(it.get("mgmt") or "")}"'
                       f' data-va="{_e("" if val_g == "N/A" else val_g)}"')
@@ -1012,13 +1128,13 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
     first = "overview" if ov else "all"  # the RADAR write-up opens first when there is one
     tab_html = '<div class="find"><input id="q" type="search" placeholder="Find ticker" ' \
         'autocomplete="off" autocapitalize="characters" spellcheck="false"></div>' \
-        '<button id="tabt" class="tog evt">Tabs &amp; filters</button><div class="tabs">' \
+        '<h1 id="tabh">Tabs &amp; filters <button id="tabt" class="tog evt">Show</button></h1><div class="tabs">' \
         + ('<button data-f="overview" class=on>Overview</button>' if ov else "") + "".join(
         f'<button data-f="{f}"{" class=on" if f == first else ""}>{label}'
         f'<span class="n">{total if f == "all" else counts.get(f, 0)}</span></button>'
         for f, label in tabs) + '<button id="newonly" class="tog">New only</button>' \
         + "".join(f'<button class="tog gr" data-g="{g}" data-l="{l}">{l}: all</button>'
-                  for g, l in (("ai", "AI"), ("mg", "Mgmt"), ("va", "Val"))) \
+                  for g, l in (("ai", "AI"), ("mg", "Mgmt"), ("va", "Product"))) \
         + sec_html \
         + ('<button id="hideox" class="tog ox-t">Hide pink</button>' if _HEAVY else "") \
         + "</div>"  # always shown, 0 when empty

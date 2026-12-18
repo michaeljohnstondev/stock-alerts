@@ -342,6 +342,11 @@ def run_report() -> tuple:
     market_trends = get_market_trend(config)
     market_context = get_market_context()
 
+    try:  # fundamentals: only stocks that just reported, are stale or new
+        from . import fundamentals
+        fundamentals.refresh(list(ratings))
+    except Exception as e:
+        print(f"  fundamentals skipped: {e}")
     q_info = quality.update(ticker_data, ratings, load_notes(), _held)
     bench_now = {t for t, v in quality.load().items() if v.get("benched")}
 
@@ -756,7 +761,7 @@ def write_ratings_report(buy_alerts, buy_near,
                  f" (python roll_ladders.py), {dead['hand']} hand-set to review")
     if quality:
         # the bench is never silent: count, who moved, and who is due an audit
-        bits = [f"{quality['benched']} benched (D/F in Val or Mgmt; held, hand-set and 5-stars exempt)"]
+        bits = [f"{quality['benched']} benched (fails business AND product door, or Mgmt D/F; held, hand-set and 5-stars exempt)"]
         if quality["back"]:
             bits.append(f"back in: {' '.join(quality['back'][:15])}")
         if quality["new"] and len(quality["new"]) <= 15:
