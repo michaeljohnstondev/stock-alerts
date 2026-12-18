@@ -103,7 +103,9 @@ def _past_moves(t, n: int = 4) -> list:
             before_px = hist[hist.index <= d] if after else hist[hist.index < d]
             react = hist[hist.index > d] if after else hist[hist.index >= d]
             if len(before_px) and len(react):
-                out.append(round(float(react.iloc[0] / before_px.iloc[-1] - 1) * 100, 1))
+                mv = float(react.iloc[0] / before_px.iloc[-1] - 1) * 100
+                if mv == mv:  # skip NaN (a missing price bar)
+                    out.append(round(mv, 1))
         return out
     except Exception:
         return []
@@ -150,16 +152,14 @@ def _result(e: dict) -> dict:
         h.index = h.index.tz_localize(None).normalize()
         d = datetime(day.year, day.month, day.day)
         after = e.get("when") == "after"
+        # the user only cares where it stands now: price now vs the close
+        # right before the report (live price, so after hours counts too)
         base = h[h.index <= d] if after else h[h.index < d]
-        react = h[h.index > d] if after else h[h.index >= d]
-        if len(base) and len(react):
-            e["move"], e["move_kind"] = round((react.iloc[0] / base.iloc[-1] - 1) * 100, 1), "day"
-        elif len(base):  # reaction day is today (no daily bar yet) or tonight's after-hours
+        if len(base):
             from .data import get_live_price
-            live = get_live_price(e["ticker"])
-            if live:
-                kind = "AH" if after and day == date.today() else "today"
-                e["move"], e["move_kind"] = round((live / base.iloc[-1] - 1) * 100, 1), kind
+            now = get_live_price(e["ticker"]) or float(h.iloc[-1])
+            e["move"] = round((now / base.iloc[-1] - 1) * 100, 1)
+            e["move_kind"] = "AH" if after and day == date.today() else "since"
     except Exception:
         pass
     return e

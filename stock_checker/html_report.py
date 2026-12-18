@@ -220,7 +220,7 @@ details:target{outline:2px solid var(--acc)}
 border-radius:999px;padding:5px 12px;cursor:pointer}
 .tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 .tabs .n{opacity:.7;margin-left:4px}
-.tabs .tog{margin-left:auto} .tabs .tog+.tog{margin-left:0} .tabs .tog.on{background:var(--warn);border-color:var(--warn);color:#fff}
+.tabs .tog{margin-left:auto} #tabt{display:none;margin:0 0 8px} @media(max-width:700px){.tabs .tog{margin-left:0} #tabt{display:inline-block}} .tabs[hidden]{display:none} .tabs .tog+.tog{margin-left:0} .tabs .tog.on{background:var(--warn);border-color:var(--warn);color:#fff}
 .tabs .ox-t{border-color:#d93025} .tabs .ox-t.on{background:#d93025;border-color:#d93025}
 .overexp{position:relative;border:2px solid #d93025;border-radius:12px;padding:12px 40px 12px 16px;
 margin:12px 0 4px;font-size:14px}
@@ -239,7 +239,7 @@ font-size:14.5px;line-height:1.5} .ov h3{font-size:15px;margin:16px 0 4px} .ov u
 .ev{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px 14px;margin:10px 0;font-size:13.5px}
 .ev b.h{font-size:12px;letter-spacing:.06em;color:var(--mute)} .ev .r{padding:3px 0;border-top:1px solid var(--line)}
 .ev .d{display:inline-block;min-width:92px;font-weight:600}
-.ev .x{color:var(--mute);font-size:12.5px} .ev .why{color:var(--mute);font-size:12.5px;margin-left:96px}
+.ev .x{color:var(--mute);font-size:12.5px} .evt.on{background:var(--acc);color:#fff;border-color:var(--acc)} h1 .evt{vertical-align:middle} .evt{font:inherit;font-size:12px;background:var(--chip);color:var(--fg);border:1px solid var(--line);border-radius:999px;margin:0 6px;padding:2px 10px;cursor:pointer} .ev .why{color:var(--mute);font-size:12.5px;margin-left:96px}
 .ev details{display:inline} .ev summary{display:inline;cursor:pointer;color:var(--acc)} .ev .em{color:var(--warn)}
 .tabs select{font:inherit;font-size:13px;background:var(--chip);color:var(--fg);border:1px solid var(--line);
 border-radius:999px;padding:5px 10px} .tabs select.on{background:var(--acc);color:#fff;border-color:var(--acc)}
@@ -488,6 +488,24 @@ def _event_page(m: dict) -> str:
     return f'<a href="events/{slug}.html" target="_blank">{title}</a>'
 
 
+# the bar's toggle: 7 days -> Today (today's rows + just reported) -> Hidden; remembered
+_KEY_JS = """<script>(function(){var b=document.getElementById('tabt'),t=document.querySelector('.tabs');
+if(!b||!t)return;var phone=matchMedia('(max-width:700px)').matches,o=localStorage.getItem('tabsOpen');
+var open=phone?o==='1':true;function set(){t.hidden=!open;b.classList.toggle('on',open);}
+b.onclick=function(){open=!open;localStorage.setItem('tabsOpen',open?'1':'0');set();};set();})();</script><script>document.querySelectorAll('.keyb').forEach(function(b){var k=b.dataset.k,
+el=document.querySelector('.'+k),on=localStorage.getItem('key_'+k)==='1';function set(){el.hidden=!on;
+b.classList.toggle('on',on);localStorage.setItem('key_'+k,on?'1':'0');}b.onclick=function(){on=!on;set();};set();});</script>"""
+_EV_JS = """<script>(function(){var M=['7 days','Today','Hidden'],b=document.getElementById('evt'),
+pb=document.getElementById('evp'),e=document.getElementById('ev');if(!b)return;
+var m=+(localStorage.getItem('evMode')||0),P=localStorage.getItem('evPast')==='1';
+function set(){b.textContent=M[m];pb.classList.toggle('on',P);
+e.querySelector('.evb').style.display=m==2?'none':'';
+e.querySelectorAll('.evb .r').forEach(function(r){r.style.display=r.dataset.past?(P?'':'none'):
+((m==1&&!r.dataset.now)?'none':'');});
+localStorage.setItem('evMode',m);localStorage.setItem('evPast',P?'1':'0');}
+b.onclick=function(){m=(m+1)%3;set();};pb.onclick=function(){P=!P;set();};set();})();</script>"""
+
+
 def _events_bar(notes: dict, seen=()) -> str:
     """Next 7 days of market-moving events, from state/events.json."""
     from . import events
@@ -546,7 +564,7 @@ def _events_bar(notes: dict, seen=()) -> str:
             when = {"pre": "am", "after": "pm"}.get(e.get("when"), "")
             past = e.get("past") or []
             hist = (f' <span class="x" title="actual moves, last 4 reports (newest first)">'
-                    f'[{" ".join(f"{p:+.0f}" for p in past)}]</span>') if past else ""
+                    f'[{" ".join(f"{p:+.0f}" for p in past if p == p)}]</span>') if past else ""
             em = f' <span class="em">&plusmn;{e["exp_move"]}%</span>' if e.get("exp_move") else ""
             return (f'{tk(e["ticker"])}{"&#11088;" if e.get("held") else ""}'
                     f'<span class="x">{when}</span>{em}{hist}')
@@ -562,9 +580,9 @@ def _events_bar(notes: dict, seen=()) -> str:
     # Just reported: how each recent report went, newest first
     if macro_done:
         macro_done.sort(key=lambda x: x[0], reverse=True)
-        rows.append((today - timedelta(days=100), -1, '<div class="r"><span class="d">Fed &amp; data</span>&#128203; '
-                     + " &middot; ".join(f'{_event_page(m)} <span class="x">{d.strftime("%a")}</span> {_hotcool(m)}'
-                                         for d, m in macro_done) + "</div>"))
+        for d, m in macro_done:
+            rows.append((d, -2, f'<div class="r" data-past="1"><span class="d">{label(d)}</span>'
+                         f'&#128203; {_event_page(m)} {_hotcool(m)}</div>'))
     res = sorted(data.get("results", []), key=lambda r: (r["date"], r["ticker"]), reverse=True)
     if res:
         def verdict(r):
@@ -574,27 +592,36 @@ def _events_bar(notes: dict, seen=()) -> str:
                  f'{s:+.0f}%</span>')
             mv = r.get("move")
             if mv is not None:
-                label = {"AH": " after hrs", "today": " today"}.get(r.get("move_kind"), "")
+                label = {"AH": " after hrs", "since": " since"}.get(r.get("move_kind"), "")
                 big = r.get("exp_move") and abs(mv) > r["exp_move"]
                 txt = f'{mv:+.1f}%{label}'
                 v += (f' &middot; <span class="{"above" if mv >= 0 else "below"}">'
                       f'{"<b>" + txt + "</b>" if big else txt}</span>')
             if r.get("exp_move"):
                 v += f' <span class="x">(exp &plusmn;{r["exp_move"]}%)</span>'
-            return (f'{tk(r["ticker"])}{"&#11088;" if r.get("held") else ""} '
-                    f'<span class="x">{datetime.strptime(r["date"], "%Y-%m-%d").strftime("%a")}</span> {v}')
-        rows.append((today - timedelta(days=99), -1, '<div class="r"><span class="d">Just reported</span>&#128203; '
-                     + " &middot; ".join(verdict(r) for r in res[:8]) + "</div>"))
+            return f'{tk(r["ticker"])}{"&#11088;" if r.get("held") else ""} {v}'
+        by_rep = {}
+        for r in res:
+            by_rep.setdefault(day_of(r["date"]), []).append(r)
+        for d, rs in by_rep.items():
+            rows.append((d, -1, f'<div class="r" data-past="1"><span class="d">{label(d)}</span>'
+                         f'&#128203; Reported: ' + " &middot; ".join(verdict(r) for r in rs) + "</div>"))
 
     if not rows:
         return ""
     rows.sort(key=lambda r: (r[0], r[1]))
     upd = data.get("macro_updated", "")
-    return (f'<div class="ev"><b class="h">NEXT 7 DAYS</b> <span class="x">'
+    # past = Just reported / Fed & data results (own toggle); now = today's rows
+    body = "".join(r[2].replace('<div class="r"', '<div class="r" data-now="1"', 1)
+                   if r[0] == today and "data-past" not in r[2] else r[2] for r in rows)
+    return (f'<div class="ev" id="ev"><b class="h">NEXT 7 DAYS</b> '
+            f'<button id="evt" class="tog evt" title="7 days / Today / Hidden">7 days</button>'
+            f'<button id="evp" class="tog evt" title="Just reported / Fed results">Past</button>'
+            f'<button class="tog evt keyb" data-k="evl">Key</button> <span class="x evl" hidden>'
             f'&#128308; high &middot; &#128992; medium &middot; &#9898; low &middot; &#11088; you own it &middot; '
-            f'&plusmn; = options-implied move, [ ] = last 4 actual moves, bold move = bigger than expected, &#128293; hot / &#10052;&#65039; cool = Fed/data vs forecast (hot = more hike risk)'
+            f'&plusmn; = options-implied move, [ ] = last 4 actual moves, bold move = bigger than expected (just reported: move since the report), &#128293; hot / &#10052;&#65039; cool = Fed/data vs forecast (hot = more hike risk)'
             f'{" &middot; calendar checked " + _e(upd) if upd else ""}</span>'
-            + "".join(r[2] for r in rows) + "</div>")
+            + f'<div class="evb">{body}</div></div>' + _EV_JS)
 
 
 def _audit_line() -> str:
@@ -984,7 +1011,8 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
     total = sum(v for k, v in counts.items() if not k.startswith("r") and k != "owned")
     first = "overview" if ov else "all"  # the RADAR write-up opens first when there is one
     tab_html = '<div class="find"><input id="q" type="search" placeholder="Find ticker" ' \
-        'autocomplete="off" autocapitalize="characters" spellcheck="false"></div><div class="tabs">' \
+        'autocomplete="off" autocapitalize="characters" spellcheck="false"></div>' \
+        '<button id="tabt" class="tog evt">Tabs &amp; filters</button><div class="tabs">' \
         + ('<button data-f="overview" class=on>Overview</button>' if ov else "") + "".join(
         f'<button data-f="{f}"{" class=on" if f == first else ""}>{label}'
         f'<span class="n">{total if f == "all" else counts.get(f, 0)}</span></button>'
@@ -1025,12 +1053,12 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
     page = (f'<!doctype html><html><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>Ratings {timestamp}</title><style>{CSS}</style></head><body><main id="top">'
-            + banner + _events_bar(notes, set(seen)) + f'<h1>Stock Ratings</h1><div class="meta">'
+            + banner + _events_bar(notes, set(seen)) + f'<h1>Stock Ratings <button class="tog evt keyb" data-k="meta">Key</button></h1><div class="meta" hidden>'
             + "".join(f"<div>{_e(h)}</div>" for h in header)
             + '<div>&#9733; = rung (&#9733;&#9733;&#9733;&#9733; = rung 4, &#9733;&#9733;&#9733;&#9733;&#9733; = watch price). Click a ticker for its card,'
               ' a column header to sort (again to reverse). <a href="cards/index.html" target="_blank">All cards A&ndash;Z &rarr;</a></div>'
             + "</div>" + tab_html + ov + "".join(body)
-            + f"</main><script>var GAPS={json.dumps(gaps)};{JS}</script><script>var C={json.dumps(mini)},L=[],MINI={MINI_DAYS};"
+            + f"</main>{_KEY_JS}<script>var GAPS={json.dumps(gaps)};{JS}</script><script>var C={json.dumps(mini)},L=[],MINI={MINI_DAYS};"
             + CHART_JS + "</script></body></html>")
     path = REPORTS_DIR / f"ratings_{timestamp}.html"
     path.write_text(page, encoding="utf-8")
