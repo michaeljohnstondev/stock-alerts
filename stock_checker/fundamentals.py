@@ -110,6 +110,17 @@ def compute(ticker: str, rf: float) -> dict:
     a_is, a_cf, a_bs = t.income_stmt, t.cashflow, t.balance_sheet
     q_is, q_cf, q_bs = t.quarterly_income_stmt, t.quarterly_cashflow, t.quarterly_balance_sheet
     prices = t.history(period="6y")["Close"]
+    # Foreign filers (BABA, TSM, ASML...) report statements in their home
+    # currency while the price is in USD: convert statement money to USD.
+    fx, foreign = 1.0, False
+    fcur, pcur = info.get("financialCurrency"), info.get("currency") or "USD"
+    if fcur and fcur != pcur:
+        foreign = True
+        try:
+            fx = float(yf.Ticker(f"{fcur}{pcur}=X").fast_info["last_price"])
+        except Exception:
+            return {"skip": f"no FX rate {fcur}->{pcur}"}
+    px_now = float(prices.iloc[-1]) if len(prices) else None
 
     def tax_of(df, col):
         x = _v(_row(df, "Tax Rate For Calcs"), col)
@@ -124,7 +135,11 @@ def compute(ticker: str, rf: float) -> dict:
 
     def period(is_, cf, bs, col, ttm_cols=None):
         """One period's ingredients. ttm_cols: sum these quarterly columns."""
-        get = (lambda s: _ttm(s, ttm_cols)) if ttm_cols else (lambda s: _v(s, col))
+        raw = (lambda s: _ttm(s, ttm_cols)) if ttm_cols else (lambda s: _v(s, col))
+
+        def get(s):
+            x = raw(s)
+            return x * fx if x is not None else None
         rev = get(_row(is_, "Total Revenue", "Operating Revenue"))
         ni = get(_row(is_, "Net Income Common Stockholders", "Net Income"))
         ebit = get(_row(is_, "EBIT", "Operating Income"))
@@ -138,6 +153,8 @@ def compute(ticker: str, rf: float) -> dict:
         tax = tax_of(is_, col)
         ic = _v(_row(bs, "Invested Capital"), col) if bs is not None and col in bs.columns else None
         eq = _v(_row(bs, "Stockholders Equity", "Common Stock Equity"), col) if bs is not None and col in bs.columns else None
+        ic = ic * fx if ic is not None else None
+        eq = eq * fx if eq is not None else None
         ep = None if fin else _earning_power(ocf, capex, da or 0.0, sbc, rd, tax)
         if fin:
             roc = ni / eq if ni is not None and eq else None          # return on equity
@@ -146,6 +163,7 @@ def compute(ticker: str, rf: float) -> dict:
         return {"revenue": rev, "net_income": ni, "earning_power": ep, "roc": _f(roc)}
 
     out = {"fetched": date.today().isoformat(), "sector": info.get("sector"), "fin": fin,
+           "currency": fcur if foreign else None, "fx": _f(fx, 5) if foreign else None,
            "hurdle": _f(hurdle), "mcap": mcap, "years": [], "quarters": []}
 
     # --- yearly, oldest first -----------------------------------------
@@ -157,7 +175,10 @@ def compute(ticker: str, rf: float) -> dict:
         if not sh and col in a_bs.columns:
             sh = _v(_row(a_bs, "Ordinary Shares Number", "Share Issued"), col)
         px = price_at(col)
-        mc = px * sh if px and sh else None
+        if foreign:      # ADR share counts differ from the filing's: scale today's cap by price
+            mc = mcap * px / px_now if mcap and px and px_now else None
+        else:
+            mc = px * sh if px and sh else None
         p["pe"] = _f(mc / p["net_income"], 1) if mc and p["net_income"] and p["net_income"] > 0 else None
         p["cash_pe"] = _f(mc / p["earning_power"], 1) if mc and p["earning_power"] and p["earning_power"] > 0 else None
         p["period"] = str(col.year)
