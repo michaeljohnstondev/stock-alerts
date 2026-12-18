@@ -19,6 +19,7 @@ from .constants import REPORTS_DIR, STATE_DIR
 from .snapshot import describe, now_row
 
 _PRICES = {}  # ticker -> latest price on the page, for "since the buy"
+_DETAILS = {}  # ticker -> value-score details line, shown on the card
 _HELD = {}    # ticker -> shares you own, for the Owned column
 _PE = {}      # ticker -> (forward P/E, sector median forward P/E)
 _BARS = {}    # ticker -> a year of daily candles, for the charts
@@ -268,8 +269,10 @@ def _arrange(first: list, mid: list, common: list, ticker: str) -> list:
     common = [zone, ai, dp, earn, val, details]."""
     owned, rung, tick, price = first
     zone, ai, o1, o5, o20, mgmt, dp, earn, val, details = common
-    return [owned, tick, price, _mini(ticker)] + mid + [zone, ai, o1, o5, o20, mgmt, rung, dp, earn] \
-        + _fund_cells(ticker) + [details]
+    # details text lives on the card (too long for the table)
+    # O-1/O-5/O-20 live on the card only; Mgmt and AI sit just before Product
+    f = _fund_cells(ticker)
+    return [owned, tick, price, _mini(ticker)] + mid + [zone, rung, dp, earn] + f[:-1] + [mgmt, ai, f[-1]]
 
 def _mini(ticker: str) -> str:
     """Six months of daily candles, drawn by the page's script when scrolled
@@ -289,9 +292,9 @@ _chart = lambda t: f"https://www.tradingview.com/chart/?symbol={t}"
 
 CSS = """
 :root{--bg:#fbfaf8;--fg:#1d1d1f;--mute:#6b6b70;--line:#e4e2dd;--card:#fff;
---acc:#2457c5;--up:#1b7f4b;--down:#b3261e;--warn:#9a6700;--chip:#f0eee9;--ox:#fde0de}
+--acc:#2457c5;--up:#1b7f4b;--down:#b3261e;--warn:#9a6700;--buy:#c0267d;--chip:#f0eee9;--ox:#fde0de}
 @media (prefers-color-scheme:dark){:root{--bg:#141416;--fg:#ececef;--mute:#9a9aa2;
---line:#2c2c31;--card:#1c1c20;--acc:#7aa2ff;--up:#5cc58c;--down:#ff8a80;--warn:#e3b341;--chip:#26262b;--ox:#4a1f1d}}
+--line:#2c2c31;--card:#1c1c20;--acc:#7aa2ff;--up:#5cc58c;--down:#ff8a80;--warn:#e3b341;--buy:#f472b6;--chip:#26262b;--ox:#4a1f1d}}
 tr.ox td{background:var(--ox)} .card.ox{background:var(--ox);border-left:4px solid #d93025}
 /* phones: scroll the table sideways instead of crushing Details into a tall
    column, and keep the ticker pinned on the left while you scroll */
@@ -444,15 +447,16 @@ bars.forEach(function(b,i){var x=Math.round(i*cw+cw/2)+.5,col=b[4]>=b[1]?up:dn;g
 g.lineWidth=1;g.beginPath();g.moveTo(x,y(b[2]));g.lineTo(x,y(b[3]));g.stroke();
 var w=Math.max(cw*.7,1),t=y(Math.max(b[1],b[4])),h=Math.max(Math.abs(y(b[1])-y(b[4])),1);
 g.fillRect(x-w/2,t,w,h);});
-ls.forEach(function(l){var yy=Math.round(y(l.p))+.5;g.strokeStyle=g.fillStyle=cv(l.c);g.setLineDash(l.dash?[4,3]:[]);
-g.beginPath();g.moveTo(0,yy);g.lineTo(W-R,yy);g.stroke();g.setLineDash([]);if(R)g.fillText(l.t,W-R+4,yy+4);});
+ls.forEach(function(l){var yy=Math.round(y(l.p))+.5;g.strokeStyle=g.fillStyle=cv(l.c);g.setLineDash(l.dash?[6,4]:[]);
+g.lineWidth=R?1.5:1;g.beginPath();g.moveTo(0,yy);g.lineTo(R?W:W-R,yy);g.stroke();g.setLineDash([]);g.lineWidth=1;
+if(R){g.font='bold 13px system-ui,sans-serif';g.fillText(l.t,W-R+4,yy-4);g.font='11px system-ui,sans-serif';}});
 return {cw:cw};}
 (function(){var io='IntersectionObserver' in window?new IntersectionObserver(function(es){es.forEach(function(e){
 if(e.isIntersecting){io.unobserve(e.target);drawC(e.target,(C[e.target.dataset.t]||[]).slice(-MINI));}});},{rootMargin:'300px'}):null;
 [].forEach.call(document.querySelectorAll('canvas.mini'),function(c){if(io)io.observe(c);
 else drawC(c,(C[c.dataset.t]||[]).slice(-MINI));});
 var big=document.getElementById('big');if(!big)return;var all=C[big.dataset.t]||[],n=MINI,info,shown;
-function go(){shown=all.slice(-n);info=drawC(big,shown,{right:70,top:8,bottom:16,axis:1,lines:L});
+function go(){shown=all.slice(-n);info=drawC(big,shown,{right:92,top:8,bottom:16,axis:1,lines:L});
 [].forEach.call(document.querySelectorAll('.rng button'),function(b){b.classList.toggle('on',+b.dataset.n===n);});}
 document.querySelector('.rng').addEventListener('click',function(e){var b=e.target.closest('button');if(b){n=+b.dataset.n;go();}});
 function show(e){if(!info)return;var r=big.getBoundingClientRect(),i=Math.floor((e.clientX-r.left)/info.cw);
@@ -800,7 +804,15 @@ def _common(item: dict) -> list:
     dp_cls = "dp-lo" if sc and sc <= 3 else "dp-hi" if sc and sc >= 7 else ""
     earn = item.get("earnings") or {}
     du, ds = earn.get("days_until"), earn.get("days_since")
-    earn_txt = (f"+{du}d" if du is not None else "") + (f" -{ds}d" if ds is not None else "")
+    def _md(iso):                                 # "2027-02-17" -> "2/17"
+        try:
+            y, m, d = str(iso)[:10].split("-")
+            return f"{int(m)}/{int(d)}"
+        except Exception:
+            return ""
+    nxt = _md(earn.get("date")) if du is not None else ""
+    last = _md(earn.get("last_date")) if ds is not None else ""
+    earn_txt = nxt or (f"was {last}" if last else "")
     earn_cls = "soon" if du is not None and du <= 5 else ""
     val = item.get("value") or {}
     grade = val.get("grade") if val.get("grade") not in (None, "N/A") else ""
@@ -902,8 +914,8 @@ COLS = ["Zone", "AI", "DP", "Earn", "Val", "Details"]
 def _table(rows: list, side: str) -> str:
     mid = {"zone": ["Move", "Off high"],
            "owned": ["Position", "P/L", "Next sell"]}.get(side, ["Target", "Ladder"])
-    cols = ["Owned", "Ticker", "Price", "6 mo"] + mid + ["Zone", "AI", "O-1", "O-5", "O-20", "Mgmt", "Rung", "DP", "Earn",
-                                                    "RoC", "P/E", "Cash P/E", "Growth", "Product", "Details"]
+    cols = ["Owned", "Ticker", "Price", "6 mo"] + mid + ["Zone", "Rung", "DP", "Earn",
+                                                    "RoC", "P/E", "Cash P/E", "Growth", "Mgmt", "AI", "Product"]
     head = "".join(f"<th>{h}</th>" for h in cols)
     return f'<div class="wrap"><table><tr>{head}</tr>{"".join(rows)}</table></div>'
 
@@ -966,6 +978,8 @@ def _card(t: str, entry: dict, note: dict | None, pos, stale) -> str:
         bits.append('<p class="stale">No research note yet - ask Claude about it.</p>')
 
     bits.append(_fund_trend(t))
+    if _DETAILS.get(t):
+        bits.append(f'<p class="stale"><b>Snapshot:</b> {_e(_DETAILS[t])}</p>')
     src = "auto ($)" if entry.get("source") == "auto" else "hand-reviewed"
     lad = f' &middot; ladder L{entry["ladder"]}' if entry.get("ladder", 1) > 1 else ""
     bits.append(f'<div class="lbl">Buy ladder - updated {_e(entry.get("updated", "?"))}, {src}{lad}</div>')
@@ -997,7 +1011,8 @@ def _card(t: str, entry: dict, note: dict | None, pos, stale) -> str:
     chart = _e(_chart(t))
     bits.append(f'<p><a href="{chart}" target="_blank" rel="noopener">Open chart &rarr;</a>'
                 '</p>')
-    title = f'{_e(t)}' + (f' &middot; AI {_e(note["ai"])}' if note and note.get("ai") else "")
+    px = _PRICES.get(t)                       # price at the time of the scan
+    title = f'{_e(t)}' + (f' &middot; ${px:,.2f}' if px else "")
     return f'<h1>{title}</h1><div class="card">{"".join(bits)}</div>'
 
 
@@ -1080,6 +1095,11 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
     for _, _, items in sections:
         for it in items:
             _PRICES[it["ticker"]] = it["price"]
+            v = it.get("value") or {}
+            d = " | ".join(x for k in ("valuation", "profitability", "health", "growth")
+                           for x in [v.get("details", {}).get(k, "")] if x and x != "no data")
+            if d:
+                _DETAILS[it["ticker"]] = d
     _load_sector_pe()
     _load_fundamentals(notes)
     _HELD.clear()
@@ -1152,7 +1172,7 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
         rows_html = rows_html.replace('href="cards/', 'href="')
         card = card.replace('<div class="card">', f'<div class="card{_ox(t)}">{_big_chart(t)}{rows_html}', 1)
         # lines on the big chart: open buy rungs, and your cost if you hold it
-        lines = [{"p": b["price"], "t": f'{"*" * b["rating"]} ${b["price"]:g}', "c": "--warn", "dash": 1}
+        lines = [{"p": b["price"], "t": f'{"*" * b["rating"]} ${b["price"]:g}', "c": "--buy", "dash": 1}
                  for b in ratings.get(t, {}).get("buys", []) if not b.get("filled")]
         if positions.get(t):
             lines.append({"p": positions[t][1], "t": f'cost ${positions[t][1]:.2f}', "c": "--acc"})
