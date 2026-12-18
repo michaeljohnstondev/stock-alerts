@@ -12,7 +12,7 @@ import html
 import json
 import re
 import shutil
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .charts import chart_linker
 from .constants import REPORTS_DIR, STATE_DIR
@@ -49,7 +49,7 @@ def _load_sector_pe():
 
 
 # More than this share of your money in one sector puts a warning on the page
-OVEREXPOSED_PCT = 30
+OVEREXPOSED_PCT = 40  # user: 40% suits his style (2026-12-17)
 # sector ETFs count toward the sector they hold; broad index ones count toward none
 _ETF_SECTOR = {
     "SOXX": "Technology", "SMH": "Technology", "XLK": "Technology", "QQQ": "Technology",
@@ -114,6 +114,29 @@ def _exposure_banner(owned: list) -> str:
             + "".join(lines)
             + f'<div class="oe-n">Over {OVEREXPOSED_PCT}% of your money in one sector moves as one bet. '
               'Pink rows and cards are in that sector.</div></div>')
+
+
+GAP_PCT = 5  # a sector under this share of your money counts as a gap
+
+
+def _sector_select(sections: list) -> tuple:
+    """The Sector dropdown: every sector on the page with your share of money in
+    it, plus "My gaps" (sectors under GAP_PCT). Returns (html, gap sectors)."""
+    owned = next((items for _, k, items in sections if k == "owned"), [])
+    total = sum(it["value_usd"] for it in owned) or 1
+    mine = {}
+    for it in owned:
+        sec = _sector_of(it["ticker"])
+        if sec:
+            mine[sec] = mine.get(sec, 0) + it["value_usd"]
+    seen = sorted({sec for _, _, items in sections for it in items
+                   for sec in [_sector_of(it["ticker"])] if sec})
+    gaps = [sec for sec in seen if mine.get(sec, 0) / total * 100 < GAP_PCT]
+    opts = ['<option value="">All sectors</option>',
+            f'<option value="gaps">My gaps (under {GAP_PCT}%): {len(gaps)}</option>']
+    opts += [f'<option value="{_e(sec)}">{_e(sec)} &middot; you {mine.get(sec, 0) / total * 100:.0f}%</option>'
+             for sec in seen]
+    return f'<select id="sec" title="Show one sector">{"".join(opts)}</select>', gaps
 
 
 def _sector_cell(ticker: str) -> str:
@@ -213,6 +236,13 @@ canvas.big{display:block;width:100%;height:300px} #ohlc{min-height:1.4em}
 .ov{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:6px 18px 14px;margin:12px 0;
 font-size:14.5px;line-height:1.5} .ov h3{font-size:15px;margin:16px 0 4px} .ov ul{margin:4px 0;padding-left:20px}
 .ov li{margin:3px 0} .ov .when{color:var(--mute);font-size:12.5px;margin-top:10px}
+.ev{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px 14px;margin:10px 0;font-size:13.5px}
+.ev b.h{font-size:12px;letter-spacing:.06em;color:var(--mute)} .ev .r{padding:3px 0;border-top:1px solid var(--line)}
+.ev .d{display:inline-block;min-width:92px;font-weight:600}
+.ev .x{color:var(--mute);font-size:12.5px} .ev .why{color:var(--mute);font-size:12.5px;margin-left:96px}
+.ev details{display:inline} .ev summary{display:inline;cursor:pointer;color:var(--acc)} .ev .em{color:var(--warn)}
+.tabs select{font:inherit;font-size:13px;background:var(--chip);color:var(--fg);border:1px solid var(--line);
+border-radius:999px;padding:5px 10px} .tabs select.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 .find{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 0 4px}
 .find input{font:inherit;font-size:16px;width:100%;box-sizing:border-box;padding:8px 12px;border-radius:10px;
 border:1px solid var(--line);background:var(--card);color:var(--fg)}
@@ -227,7 +257,15 @@ var NEW=false;try{NEW=localStorage.getItem('newOnly')==='1'}catch(e){}
 function match(f,k,r){return (f==='all'&&k!=='owned')||f===k||(f.charAt(0)==='r'&&k==='buy'&&r.dataset.r===f.slice(1));}
 // "Hide pink" drops lines in your overexposed sectors; your own positions stay
 var OX=false;try{OX=localStorage.getItem('hideOx')==='1'}catch(e){}
-function keep(k,r){return (!NEW||k==='owned'||r.dataset.n==='1')&&!(OX&&k!=='owned'&&r.classList.contains('ox'));}
+// grade toggles: AI / Mgmt / Val, each all -> B or better -> A only (D/F are benched
+// in the scanner already); positions never hidden
+var GL=['all','B or better','A only'],GR={ai:0,mg:0,va:0};try{GR=JSON.parse(localStorage.getItem('gradeMin'))||GR}catch(e){}
+function low(g,lv){var c=(g||'').charAt(0);return !!c&&((lv>=1&&'CDF'.indexOf(c)>=0)||(lv>=2&&c==='B'));}
+function gradeOk(r){return !low(r.dataset.ai,GR.ai)&&!low(r.dataset.mg,GR.mg)&&!low(r.dataset.va,GR.va);}
+// sector filter: one sector, or "gaps" = sectors under GAP_PCT of your money
+var SEC='';try{SEC=localStorage.getItem('sector')||''}catch(e){}
+function secOk(r){if(!SEC)return true;var s=r.dataset.sec||'';return SEC==='gaps'?GAPS.indexOf(s)>=0:s===SEC;}
+function keep(k,r){return (!NEW||k==='owned'||r.dataset.n==='1')&&!(OX&&k!=='owned'&&r.classList.contains('ox'))&&(k==='owned'||gradeOk(r))&&secOk(r);}
 // a search overrides the tabs and New only: every line for matching tickers, owned included
 var Q='';function hit(r){return r.dataset.t.indexOf(Q)===0;}
 function shown(f,k,r){return Q?hit(r):match(f,k,r)&&keep(k,r);}
@@ -242,11 +280,18 @@ var ov=document.getElementById('ov');if(ov)ov.style.display=(f==='overview'&&!Q)
 var n=0;[].forEach.call(s.querySelectorAll('tr[data-k]'),function(r){if(r.style.display!=='none')n++;});
 s.style.display=n?'':'none';});
 document.getElementById('newonly').classList.toggle('on',NEW);
-var hx=document.getElementById('hideox');if(hx)hx.classList.toggle('on',OX);}
+var hx=document.getElementById('hideox');if(hx)hx.classList.toggle('on',OX);
+[].forEach.call(document.querySelectorAll('.tabs .gr'),function(b){var lv=GR[b.dataset.g]||0;
+b.textContent=b.dataset.l+': '+GL[lv];b.classList.toggle('on',lv>0);});
+var sel=document.getElementById('sec');if(sel){if(sel.value!==SEC)sel.value=SEC;sel.classList.toggle('on',!!SEC);}}
+document.addEventListener('change',function(e){if(e.target.id==='sec'){SEC=e.target.value;
+try{localStorage.setItem('sector',SEC)}catch(x){}render();}});
 function showTab(btn){[].forEach.call(document.querySelectorAll('.tabs button[data-f]'),function(b){b.classList.toggle('on',b===btn)});render();}
 document.addEventListener('click',function(e){var b=e.target.closest('.tabs button[data-f]');if(b)showTab(b);
 if(e.target.closest('#newonly')){NEW=!NEW;try{localStorage.setItem('newOnly',NEW?'1':'0')}catch(x){}render();}
-if(e.target.closest('#hideox')){OX=!OX;try{localStorage.setItem('hideOx',OX?'1':'0')}catch(x){}render();}});
+if(e.target.closest('#hideox')){OX=!OX;try{localStorage.setItem('hideOx',OX?'1':'0')}catch(x){}render();}
+var gb=e.target.closest('.tabs .gr');if(gb){var g=gb.dataset.g;GR[g]=((GR[g]||0)+1)%3;
+try{localStorage.setItem('gradeMin',JSON.stringify(GR))}catch(x){}render();}});
 (function(){var b=document.querySelector('.overexp');if(!b)return;var k=b.dataset.key;
 try{if(localStorage.getItem('oeHidden')===k)b.style.display='none'}catch(e){}
 b.querySelector('.oe-x').addEventListener('click',function(){b.style.display='none';
@@ -353,7 +398,240 @@ def _overview() -> str:
     if in_list:
         out.append("</ul>")
     when = datetime.fromtimestamp(OVERVIEW_FILE.stat().st_mtime).strftime("%b %d %I:%M %p")
-    return f'<div id="ov" class="ov">{"".join(out)}<div class="when">RADAR overview written {when}</div></div>'
+    return (f'<div id="ov" class="ov">{"".join(out)}<div class="when">RADAR overview written {when}</div>'
+            f'{_audit_line()}</div>')
+
+
+_LEVEL = {"high": ("&#128308;", 0), "med": ("&#128992;", 1), "low": ("&#9898;", 2)}
+_GRADE_RANK = {g: i for i, g in enumerate(
+    ["A+", "A", "A-", "B+", "B", "B-", "C+", "C", "C-", "D+", "D", "D-", "F+", "F", "F-"])}
+
+
+RATE_PLAYS_FILE = STATE_DIR / "rate_plays.json"
+
+
+def _rate_plays(kind: str) -> str:
+    """Who tends to win/lose if this release comes in hot vs cool - from
+    state/rate_plays.json, filtered to scanner names that aren't benched."""
+    from .event_guide import RATE_SIDE
+    from .events import _universe
+    side = RATE_SIDE.get(kind)
+    try:
+        plays = json.loads(RATE_PLAYS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not side:
+        return ""
+    ok, _ = _universe()
+
+    def block(direction):
+        out = []
+        for theme, v in plays.get(direction, {}).items():
+            tks = [t for t in v["tickers"] if t in ok]
+            if tks:
+                names = " ".join(f'{_e(t)}{"&#11088;" if t in _HELD else ""}' for t in tks)
+                out.append(f'<li><b>{_e(theme)}</b>: {names}<br><span class="x">{_e(v["why"])}</span></li>')
+        return "<ul>" + "".join(out) + "</ul>"
+    other = "down" if side == "up" else "up"
+    return (f'<h3>If hot &rarr; rates {side}: tends to help</h3>{block(side)}'
+            f'<h3>If cool &rarr; rates {other}: tends to help</h3>{block(other)}'
+            f'<p class="x">Lists audited {_e(plays.get("audited", "?"))}; '
+            f'&#11088; = you own it. Tendencies, not guarantees.</p>')
+
+
+def _hotcool(m: dict) -> str:
+    """'hot 3.1% vs 2.9% exp' for a released macro number (RADAR fills
+    actual/result/reaction). Hot = hawkish for rates: red; cool = green."""
+    r = (m.get("result") or "").lower()
+    cls, icon = {"hot": ("below", "&#128293; hot"), "cool": ("above", "&#10052;&#65039; cool"),
+                 "inline": ("x", "in line")}.get(r, ("x", _e(r)))
+    txt = f'<span class="{cls}"><b>{icon}</b></span>'
+    if m.get("actual"):
+        txt += f' {_e(m["actual"])}' + (f' vs {_e(m["exp"])} exp' if m.get("exp") else "")
+    if m.get("reaction"):
+        txt += f' <span class="x">&middot; {_e(m["reaction"])}</span>'
+    return txt
+
+
+def _event_page(m: dict) -> str:
+    """Writes reports/events/<date>-<kind>.html - the guide's explainer plus this
+    release's specifics - and returns the row's linked title."""
+    from .event_guide import GUIDE
+    title = f'<b>{_e(m.get("title", ""))}</b>'
+    g = GUIDE.get(m.get("kind") or "")
+    if not g:
+        return title
+    out = REPORTS_DIR / "events"
+    out.mkdir(exist_ok=True)
+    slug = f'{m.get("date")}-{m["kind"]}'
+    held = [t for t in m.get("hits") or [] if t in _HELD]
+    this = "".join(f"<p><b>{k}:</b> {_e(v)}</p>" for k, v in (
+        ("When", f'{m.get("date")} {m.get("time", "")}'.strip()),
+        ("Result", f'{(m.get("result") or "").upper()} - actual {m.get("actual", "?")}'
+                   + (f', market: {m["reaction"]}' if m.get("reaction") else "") if m.get("result") else ""),
+        ("Expected", m.get("exp")), ("Last", m.get("last")),
+        ("What it means for you", m.get("note")), ("More", m.get("detail")),
+        ("Your stocks it touches", ", ".join(held))) if v)
+    secs = [("What it is", g["what"]), ("How it's measured and released", g["how"]),
+            ("How the Fed and market use it", g["use"]), ("If it comes in hot / higher", g["hot"]),
+            ("If it comes in cool / lower", g["cool"]), ("What to watch", g["watch"])]
+    body = "".join(f"<h3>{h}</h3><p>{_e(t)}</p>" for h, t in secs if t and t != "-")
+    body += _rate_plays(m["kind"])
+    (out / f"{slug}.html").write_text(
+        f'<!doctype html><html><head><meta charset="utf-8">'
+        f'<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f'<title>{_e(m.get("title", ""))}</title><style>{CSS}</style></head><body><main>'
+        f'<h1>{_e(m.get("title", ""))}</h1><div class="ov"><h3>This time</h3>{this}</div>'
+        f'<div class="ov"><h3 style="margin-top:8px">{_e(g["name"])}</h3>{body}</div>'
+        f'<p class="meta"><a href="../latest.html">&larr; back to the report</a></p></main></body></html>',
+        encoding="utf-8")
+    return f'<a href="events/{slug}.html" target="_blank">{title}</a>'
+
+
+def _events_bar(notes: dict, seen=()) -> str:
+    """Next 7 days of market-moving events, from state/events.json."""
+    from . import events
+    data = events.load()
+    today = datetime.now().date()
+    end = today + timedelta(days=events.DAYS)
+
+    def day_of(s):
+        try:
+            return datetime.strptime(s, "%Y-%m-%d").date()
+        except (TypeError, ValueError):
+            return None
+
+    def label(d):
+        tag = " (today)" if d == today else " (tmrw)" if d == today + timedelta(days=1) else ""
+        return d.strftime("%a %b %d").replace(" 0", " ") + tag
+
+    def tk(t):  # card link only when this run wrote a card for it
+        return _tk(t) if t in seen else f"<b>{_e(t)}</b>"
+
+    def stars(tks):
+        return "".join(f' {tk(t)}&#11088;' for t in tks if t in _HELD)
+
+    rows = []  # (date, order, html)
+    macro_done = []  # released in the last 4 days with a result filled in by RADAR
+    for m in data.get("macro", []):
+        d = day_of(m.get("date"))
+        if d and today - timedelta(days=4) <= d < today and m.get("result"):
+            macro_done.append((d, m))
+        if not d or not today <= d <= end:
+            continue
+        icon, order = _LEVEL.get(m.get("level"), _LEVEL["low"])
+        mine = stars(m.get("hits") or [])
+        bits = [f' &mdash; exp {_e(m["exp"])}' if m.get("exp") else "",
+                f' &middot; last {_e(m["last"])}' if m.get("last") else ""]
+        if m.get("result"):
+            bits.append(" &middot; " + _hotcool(m))
+        why = f'<div class="why">{_e(m["note"])}</div>' if m.get("note") else ""
+        rows.append((d, order, '<div class="r">'
+                     f'<span class="d">{label(d)}</span>{"&#11088;" if mine else ""}{icon} '
+                     f'{_e(m.get("time", ""))} {_event_page(m)}'
+                     f'<span class="x">{"".join(bits)}</span>{(" &middot; hits" + mine) if mine else ""}{why}</div>'))
+
+    def rank(e):
+        n = notes.get(e["ticker"]) or {}
+        gs = [_GRADE_RANK.get((n.get(k) or "").strip(), 9) for k in ("ai", "mgmt")]
+        return (not e.get("held"), sum(gs))
+
+    by_day = {}
+    for e in data.get("earnings", []):
+        d = day_of(e.get("date"))
+        if d and today <= d <= end:
+            by_day.setdefault(d, []).append(e)
+    for d, es in by_day.items():
+        def one(e):
+            when = {"pre": "am", "after": "pm"}.get(e.get("when"), "")
+            past = e.get("past") or []
+            hist = (f' <span class="x" title="actual moves, last 4 reports (newest first)">'
+                    f'[{" ".join(f"{p:+.0f}" for p in past)}]</span>') if past else ""
+            em = f' <span class="em">&plusmn;{e["exp_move"]}%</span>' if e.get("exp_move") else ""
+            return (f'{tk(e["ticker"])}{"&#11088;" if e.get("held") else ""}'
+                    f'<span class="x">{when}</span>{em}{hist}')
+        es.sort(key=rank)
+        shown, more = es[:6], es[6:]
+        line = " &middot; ".join(one(e) for e in shown)
+        if more:
+            line += (f' <details><summary>+{len(more)} more</summary> &middot; '
+                     + " &middot; ".join(one(e) for e in more) + "</details>")
+        rows.append((d, 3, '<div class="r">'
+                     f'<span class="d">{label(d)}</span>&#128176; Earnings: {line}</div>'))
+
+    # Just reported: how each recent report went, newest first
+    if macro_done:
+        macro_done.sort(key=lambda x: x[0], reverse=True)
+        rows.append((today - timedelta(days=100), -1, '<div class="r"><span class="d">Fed &amp; data</span>&#128203; '
+                     + " &middot; ".join(f'{_event_page(m)} <span class="x">{d.strftime("%a")}</span> {_hotcool(m)}'
+                                         for d, m in macro_done) + "</div>"))
+    res = sorted(data.get("results", []), key=lambda r: (r["date"], r["ticker"]), reverse=True)
+    if res:
+        def verdict(r):
+            s = r.get("surprise")
+            v = ('<span class="x">results pending</span>' if s is None else
+                 f'<span class="{"above" if s >= 0 else "below"}">{"beat" if s >= 0 else "missed"} '
+                 f'{s:+.0f}%</span>')
+            mv = r.get("move")
+            if mv is not None:
+                label = {"AH": " after hrs", "today": " today"}.get(r.get("move_kind"), "")
+                big = r.get("exp_move") and abs(mv) > r["exp_move"]
+                txt = f'{mv:+.1f}%{label}'
+                v += (f' &middot; <span class="{"above" if mv >= 0 else "below"}">'
+                      f'{"<b>" + txt + "</b>" if big else txt}</span>')
+            if r.get("exp_move"):
+                v += f' <span class="x">(exp &plusmn;{r["exp_move"]}%)</span>'
+            return (f'{tk(r["ticker"])}{"&#11088;" if r.get("held") else ""} '
+                    f'<span class="x">{datetime.strptime(r["date"], "%Y-%m-%d").strftime("%a")}</span> {v}')
+        rows.append((today - timedelta(days=99), -1, '<div class="r"><span class="d">Just reported</span>&#128203; '
+                     + " &middot; ".join(verdict(r) for r in res[:8]) + "</div>"))
+
+    if not rows:
+        return ""
+    rows.sort(key=lambda r: (r[0], r[1]))
+    upd = data.get("macro_updated", "")
+    return (f'<div class="ev"><b class="h">NEXT 7 DAYS</b> <span class="x">'
+            f'&#128308; high &middot; &#128992; medium &middot; &#9898; low &middot; &#11088; you own it &middot; '
+            f'&plusmn; = options-implied move, [ ] = last 4 actual moves, bold move = bigger than expected, &#128293; hot / &#10052;&#65039; cool = Fed/data vs forecast (hot = more hike risk)'
+            f'{" &middot; calendar checked " + _e(upd) if upd else ""}</span>'
+            + "".join(r[2] for r in rows) + "</div>")
+
+
+def _audit_line() -> str:
+    """When each grade was last audited, and when the oldest is due again:
+    Mgmt every 6 months, Val every quarter (both stock_checker/quality.py),
+    AI with the research note it lives in (stale after notes.STALE_DAYS)."""
+    from datetime import date, timedelta
+    from .notes import load_notes, STALE_DAYS
+    from . import quality
+    notes, q = load_notes(), quality.load()
+
+    def span(days: list, every: int) -> str:
+        days = sorted(d for d in days if d)
+        if not days:
+            return "not yet"
+        fmt = lambda d: date.fromisoformat(d).strftime("%b %d")
+        due = date.fromisoformat(days[0]) + timedelta(days=every)
+        late = " <b>- due now</b>" if due <= date.today() else ""
+        return f"{len(days)} graded, last {fmt(days[-1])}, oldest {fmt(days[0])} - next due {due.strftime('%b %d')}{late}"
+
+    parts = [
+        ("Mgmt", span([n.get("mgmt_audited") for n in notes.values() if n.get("mgmt")], quality.MGMT_DAYS)),
+        ("AI", span([n.get("updated") for n in notes.values() if n.get("ai")], STALE_DAYS)),
+        ("Val", span([v.get("val_audited") for v in q.values() if v.get("val")], quality.VAL_DAYS)),
+    ]
+    try:  # the rates-up / rates-down stock lists behind the event pages
+        rp = json.loads(RATE_PLAYS_FILE.read_text(encoding="utf-8"))
+        # next_due staggers this audit off the Val/Mgmt ones (set it to
+        # audited + every_days, or any mid-quarter date, when re-auditing)
+        due = (date.fromisoformat(rp["next_due"]) if rp.get("next_due") else
+               date.fromisoformat(rp["audited"]) + timedelta(days=rp.get("every_days", 90)))
+        late = " <b>- due now</b>" if due <= date.today() else ""
+        parts.append(("Rate plays", f'last {date.fromisoformat(rp["audited"]).strftime("%b %d")}'
+                                     f' - next due {due.strftime("%b %d")}{late}'))
+    except (OSError, ValueError, KeyError):
+        pass
+    return '<div class="when">Audits &middot; ' + " &middot; ".join(f"<b>{k}</b>: {v}" for k, v in parts) + "</div>"
 
 
 # AI grade -> a number that sorts: A+ highest, F lowest
@@ -684,7 +962,11 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
             # zone moves are news by definition; ladder lines only when flagged
             n = ' data-n="1"' if zone or it.get("escalated") else ""
             ox = ' class="ox"' if _ox(it["ticker"]) else ""
-            rows.append(row.replace("<tr", f'<tr data-k="{kind}" data-t="{it["ticker"]}"{n}{ox}', 1))
+            val_g = (it.get("value") or {}).get("grade") or ""
+            grades = (f' data-sec="{_e(_sector_of(it["ticker"]) or "")}"'
+                      f' data-ai="{_e(it.get("ai") or "")}" data-mg="{_e(it.get("mgmt") or "")}"'
+                      f' data-va="{_e("" if val_g == "N/A" else val_g)}"')
+            rows.append(row.replace("<tr", f'<tr data-k="{kind}" data-t="{it["ticker"]}"{n}{ox}{grades}', 1))
             by_ticker.setdefault(it["ticker"], []).append((title, "zone" if zone else kind, row))
             counts[kind] = counts.get(kind, 0) + 1
             if kind == "buy":
@@ -696,6 +978,7 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
             counts["owned"] = len(items)
 
     ov = _overview()
+    sec_html, gaps = _sector_select(sections)
     tabs = [("all", "All"), ("cheaper", "Cheaper"), ("recovering", "Climbing")] + \
            [(f"r{n}", "&#9733;" * n) for n in (5, 4, 3, 2, 1)] + [("sell", "Sells"), ("owned", "Owned")]
     total = sum(v for k, v in counts.items() if not k.startswith("r") and k != "owned")
@@ -706,6 +989,9 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
         f'<button data-f="{f}"{" class=on" if f == first else ""}>{label}'
         f'<span class="n">{total if f == "all" else counts.get(f, 0)}</span></button>'
         for f, label in tabs) + '<button id="newonly" class="tog">New only</button>' \
+        + "".join(f'<button class="tog gr" data-g="{g}" data-l="{l}">{l}: all</button>'
+                  for g, l in (("ai", "AI"), ("mg", "Mgmt"), ("va", "Val"))) \
+        + sec_html \
         + ('<button id="hideox" class="tog ox-t">Hide pink</button>' if _HEAVY else "") \
         + "</div>"  # always shown, 0 when empty
 
@@ -739,12 +1025,12 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
     page = (f'<!doctype html><html><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>Ratings {timestamp}</title><style>{CSS}</style></head><body><main id="top">'
-            + banner + f'<h1>Stock Ratings</h1><div class="meta">'
+            + banner + _events_bar(notes, set(seen)) + f'<h1>Stock Ratings</h1><div class="meta">'
             + "".join(f"<div>{_e(h)}</div>" for h in header)
             + '<div>&#9733; = rung (&#9733;&#9733;&#9733;&#9733; = rung 4, &#9733;&#9733;&#9733;&#9733;&#9733; = watch price). Click a ticker for its card,'
               ' a column header to sort (again to reverse). <a href="cards/index.html" target="_blank">All cards A&ndash;Z &rarr;</a></div>'
             + "</div>" + tab_html + ov + "".join(body)
-            + f"</main><script>{JS}</script><script>var C={json.dumps(mini)},L=[],MINI={MINI_DAYS};"
+            + f"</main><script>var GAPS={json.dumps(gaps)};{JS}</script><script>var C={json.dumps(mini)},L=[],MINI={MINI_DAYS};"
             + CHART_JS + "</script></body></html>")
     path = REPORTS_DIR / f"ratings_{timestamp}.html"
     path.write_text(page, encoding="utf-8")

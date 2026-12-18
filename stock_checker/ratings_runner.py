@@ -536,6 +536,11 @@ def run_report() -> tuple:
         if line.strip() and "====" not in line:
             header.append(line.strip())
     stamp = path.stem.replace("ratings_", "")
+    try:  # earnings for the next-7-days bar (macro events are written by RADAR)
+        from . import events
+        events.refresh_earnings()
+    except Exception as e:
+        print(f"  events: earnings refresh failed ({e})")
     html_path = write_html_report(
         header,
         [("Entered a deeper zone - getting cheaper", "cheaper", zone_entries),
