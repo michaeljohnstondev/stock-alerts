@@ -1,13 +1,15 @@
+import atexit
 import json
+import threading
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 import requests
 import yfinance as yf
 
 from .constants import (
-    STATE_FILE, SECTOR_STATE_FILE, SECTOR_ETFS, EARNINGS_NOTE_DAYS,
+    CACHE_DIR, STATE_FILE, SECTOR_STATE_FILE, SECTOR_ETFS, EARNINGS_NOTE_DAYS,
     MARKET_CONTEXT,
 )
 from .data import fetch_stock_data, fetch_weekly_data, _rate_limit, _reset_yf_crumb
@@ -72,6 +74,8 @@ def check_regime_change(current_regime: str, current_adx: float) -> dict:
 # ---------------------------------------------------------------------------
 
 _earnings_calendar_cache: dict | None = None
+EARNINGS_CAL_FILE = CACHE_DIR / "earnings_calendar.json"
+EARNINGS_CAL_TTL = 4 * 3600
 
 
 def _scrape_yahoo_earnings_day(day_str: str) -> list:
@@ -135,6 +139,17 @@ def fetch_earnings_calendar(days_ahead: int = 10, days_back: int = 7) -> dict:
     global _earnings_calendar_cache
     if _earnings_calendar_cache is not None:
         return _earnings_calendar_cache
+    # A scan and the re-render after it are separate processes - reuse a
+    # scrape from the last few hours instead of ~15s of page fetches again
+    try:
+        saved = json.loads(EARNINGS_CAL_FILE.read_text(encoding="utf-8"))
+        if (time.time() - saved["ts"] < EARNINGS_CAL_TTL
+                and saved.get("span") == [days_back, days_ahead]
+                and saved.get("day") == datetime.now().date().isoformat()):
+            _earnings_calendar_cache = saved["data"]
+            return _earnings_calendar_cache
+    except Exception:
+        pass
 
     result = {}
     today = datetime.now().date()
@@ -158,6 +173,13 @@ def fetch_earnings_calendar(days_ahead: int = 10, days_back: int = 7) -> dict:
         result[sym].sort()
 
     _earnings_calendar_cache = result
+    if result:  # an empty scrape (blocked, offline) is not worth keeping
+        try:
+            EARNINGS_CAL_FILE.write_text(json.dumps(
+                {"ts": time.time(), "day": today.isoformat(),
+                 "span": [days_back, days_ahead], "data": result}), encoding="utf-8")
+        except Exception:
+            pass
     return result
 
 
@@ -170,6 +192,116 @@ def reset_earnings_calendar_cache():
 # ---------------------------------------------------------------------------
 # Earnings proximity check
 # ---------------------------------------------------------------------------
+
+
+# Per-ticker earnings dates from Yahoo, cached for the calendar day: they
+# barely move, and this was two to four requests per ticker per run.
+EARNINGS_DATES_FILE = CACHE_DIR / "earnings_dates.json"
+_ed_cache: dict | None = None
+_ed_lock = threading.Lock()
+ED_MAX_AGE = 7     # days a cached date is reused
+ED_NEAR_DAYS = 10  # inside this many days of a report, refetch daily
+
+
+def _ed_load() -> dict:
+    global _ed_cache
+    with _ed_lock:  # scan threads arrive together; load once
+        if _ed_cache is None:
+            try:
+                _ed_cache = json.loads(EARNINGS_DATES_FILE.read_text(encoding="utf-8"))
+            except Exception:
+                _ed_cache = {}
+            atexit.register(save_earnings_dates)
+    return _ed_cache
+
+
+def _ed_fresh(hit: dict, today) -> bool:
+    """Fetched today: always good. Up to ED_MAX_AGE days old: good unless a
+    report is close - an upcoming date within ED_NEAR_DAYS, one just past, or
+    none known - since that is when Yahoo moves or adds the dates."""
+    try:
+        age = (today.date() - date.fromisoformat(hit["day"])).days
+    except Exception:
+        return False
+    if age == 0:
+        return True
+    if age > ED_MAX_AGE or not hit.get("next"):
+        return False
+    near = [pd.Timestamp(v) for v in (hit.get("next"), hit.get("last")) if v]
+    return all(abs((d.normalize() - today).days) > ED_NEAR_DAYS for d in near)
+
+
+def save_earnings_dates() -> None:
+    """Write the cache, dropping entries too old to be used again."""
+    if _ed_cache is None:
+        return
+    cutoff = (datetime.now().date() - timedelta(days=ED_MAX_AGE)).isoformat()
+    with _ed_lock:
+        keep = {t: v for t, v in _ed_cache.items() if v.get("day", "") >= cutoff}
+    try:
+        EARNINGS_DATES_FILE.write_text(json.dumps(keep), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _api_earnings(ticker: str, today) -> tuple:
+    """(next_date, last_date) from yfinance: earnings_dates, falling back to
+    t.calendar for an upcoming date. Timestamps or None."""
+    day = today.date().isoformat()
+    cache = _ed_load()
+    with _ed_lock:
+        hit = cache.get(ticker)
+    if hit and _ed_fresh(hit, today):
+        ts = lambda v: pd.Timestamp(v) if v else None
+        return ts(hit.get("next")), ts(hit.get("last"))
+
+    next_date = last_date = None
+    failed = False
+    t = yf.Ticker(ticker)  # no request until a property is read
+    try:
+        _rate_limit()
+        dates = t.earnings_dates
+        if dates is not None and not dates.empty:
+            idx = dates.index.tz_localize(None) if dates.index.tz is not None else dates.index
+            future = idx[idx >= today]
+            past = idx[idx < today]
+            if not future.empty:
+                next_date = future[0]
+            if not past.empty:
+                last_date = past[-1]
+    except Exception as e:
+        if "401" in str(e) or "Crumb" in str(e):
+            _reset_yf_crumb()
+        failed = True  # not cached below, so the next run retries
+
+    if next_date is None:
+        next_date = _calendar_next(t, today)
+    if failed:
+        return next_date, last_date
+    iso = lambda v: v.isoformat() if v is not None else None
+    with _ed_lock:
+        cache[ticker] = {"day": day, "next": iso(next_date), "last": iso(last_date)}
+    return next_date, last_date
+
+
+def _calendar_next(t, today):
+    """Fallback: t.calendar (works when t.earnings_dates has no future dates).
+    This catches tickers like D where earnings_dates is historical-only but
+    calendar has the upcoming date."""
+    try:
+        _rate_limit()
+        cal = t.calendar
+        if cal and "Earnings Date" in cal:
+            earn_dates = cal["Earnings Date"]
+            if not isinstance(earn_dates, list):
+                earn_dates = [earn_dates]
+            for ed in earn_dates:
+                ed_ts = pd.Timestamp(ed).normalize()
+                if ed_ts >= today:
+                    return ed_ts
+    except Exception:
+        pass
+    return None
 
 
 def check_earnings_proximity(ticker: str, prefetched_dates: set = None,
@@ -199,43 +331,13 @@ def check_earnings_proximity(ticker: str, prefetched_dates: set = None,
                 last_date = past[-1]
 
         if next_date is None and not prefetched_dates:
-            # No prefetched dates at all — try per-ticker API
-            _rate_limit()
-            t = yf.Ticker(ticker)
-            try:
-                _rate_limit()
-                dates = t.earnings_dates
-                if dates is not None and not dates.empty:
-                    idx = dates.index.tz_localize(None) if dates.index.tz is not None else dates.index
-                    future = idx[idx >= today]
-                    past = idx[idx < today]
-                    if not future.empty:
-                        next_date = future[0]
-                    if not past.empty and last_date is None:
-                        last_date = past[-1]
-            except Exception as e:
-                if "401" in str(e) or "Crumb" in str(e):
-                    _reset_yf_crumb()
-
-        # Fallback: t.calendar (works when t.earnings_dates has no future dates)
-        # This catches tickers like D where earnings_dates is historical-only
-        # but calendar has the upcoming date.
-        if next_date is None:
-            try:
-                _rate_limit()
-                t = yf.Ticker(ticker)
-                cal = t.calendar
-                if cal and "Earnings Date" in cal:
-                    earn_dates = cal["Earnings Date"]
-                    if not isinstance(earn_dates, list):
-                        earn_dates = [earn_dates]
-                    for ed in earn_dates:
-                        ed_ts = pd.Timestamp(ed).normalize()
-                        if ed_ts >= today:
-                            next_date = ed_ts
-                            break
-            except Exception:
-                pass
+            # No prefetched dates - per-ticker API, cached for the day
+            api_next, api_last = _api_earnings(ticker, today)
+            next_date = next_date or api_next
+            last_date = last_date or api_last
+        elif next_date is None:
+            # prefetched dates had nothing upcoming - ask t.calendar
+            next_date = _calendar_next(yf.Ticker(ticker), today)
 
         # --- CALENDAR CROSS-REFERENCE ---
         # If yfinance missed this ticker but the earnings calendar has it,

@@ -25,6 +25,7 @@ Usage: python -m stock_checker.fundamentals [TICKER ...]   (no args = refresh du
 import json
 import sys
 import warnings
+import zlib
 from datetime import date, datetime, timedelta
 
 from .constants import STATE_DIR
@@ -238,10 +239,14 @@ def due(tickers, data: dict) -> list:
             reported[r["ticker"]] = max(reported.get(r["ticker"], ""), r.get("date", ""))
     except Exception:
         pass
-    cutoff = (date.today() - timedelta(days=STALE_DAYS)).isoformat()
     out = []
     for tk in tickers:
         d = data.get(tk)
+        if d and d.get("skip"):
+            continue  # an ETF stays an ETF - saved without a date, it was refetched every run
+        # Each ticker goes stale 0-29 days early, by a fixed per-ticker offset,
+        # so a batch fetched on one day doesn't all come due on one day again
+        cutoff = (date.today() - timedelta(days=STALE_DAYS - zlib.crc32(tk.encode()) % 30)).isoformat()
         if not d or d.get("fetched", "") < cutoff or reported.get(tk, "") >= d.get("fetched", "9"):
             out.append(tk)
     return out

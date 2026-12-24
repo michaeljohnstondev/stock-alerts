@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 
 from .charts import chart_linker
 from .constants import REPORTS_DIR, STATE_DIR
-from .snapshot import describe, now_row
+from .snapshot import describe, now_row, prime
 
 _PRICES = {}  # ticker -> latest price on the page, for "since the buy"
 _DETAILS = {}  # ticker -> value-score details line, shown on the card
@@ -1057,7 +1057,7 @@ def _catalog(seen: list, sections: list, notes: dict, timestamp: str) -> str:
 
 
 def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
-                      holdings: dict, stale_fn, timestamp: str):
+                      holdings: dict, stale_fn, timestamp: str, ticker_data: dict | None = None):
     """header: lines of text. sections: [(title, kind, items)] - kind is
     "cheaper", "recovering", "buy" or "sell". Click any column header to
     sort that section; tabs filter by kind or by buy rung."""
@@ -1160,6 +1160,10 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
         + "</div>"  # always shown, 0 when empty
 
     positions = holdings.get("positions", {})
+    # the cards' "Now" lines: every ticker with a buy snapshot, fetched in one
+    # pass (reusing the scan's data when given) rather than once per past buy
+    prime([t for t in seen if any((h.get("snapshot") or {}).get("row")
+                                  for h in ratings.get(t, {}).get("reviews", []))], ticker_data)
     # one page per ticker in reports/cards/, rewritten every run
     card_dir = REPORTS_DIR / "cards"
     card_dir.mkdir(exist_ok=True)

@@ -4,6 +4,7 @@ Fetches current prices for user-rated stocks, compares to buy/sell targets,
 and generates a report with value grades, sector rotation, and earnings data.
 """
 
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -53,6 +54,8 @@ ZONE_BANDS = [(0.10, 0), (0.25, 1), (0.40, 2), (0.55, 3), (0.75, 4)]
 # 1-star rungs in APPROACHING are the noisiest bucket - the shallowest level
 # on every ticker, all at once. Set False to bring them back.
 HIDE_ONE_STAR_APPROACHING = True
+
+KEEP_PAGES = 10  # dated ratings_*.html pages kept in reports/
 
 
 def load_ratings() -> dict:
@@ -555,7 +558,12 @@ def run_report() -> tuple:
          ("Sells - triggered", "sell", sell_alerts),
          ("Sells - approaching", "sell", sell_near),
          ("Owned", "owned", build_owned(holdings, ratings))],
-        ratings, notes, holdings, is_stale, stamp)
+        ratings, notes, holdings, is_stale, stamp, ticker_data=ticker_data)
+
+    # The page is ~2MB a run; keep the last few (latest.html is the live
+    # one, and the .txt reports are kept for good - they are small)
+    for old in sorted(REPORTS_DIR.glob("ratings_*.html"))[:-KEEP_PAGES]:
+        old.unlink(missing_ok=True)
 
     # Also write sector report
     write_sector_report(sector_rotation, sector_changes,
@@ -906,6 +914,12 @@ def write_ratings_report(buy_alerts, buy_near,
 
 
 def main():
+    # print each progress line as it happens, even when output goes to a file
+    # or a background task (Python holds it all until exit otherwise)
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except Exception:
+        pass
     print("=" * 60)
     print("  STOCK RATINGS REPORT")
     print("=" * 60)
