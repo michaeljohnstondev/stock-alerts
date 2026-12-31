@@ -25,6 +25,7 @@ export default function RootLayout({
             <nav className="flex gap-4 text-sm text-muted">
               <Link href="/" className="hover:text-foreground">Dashboard</Link>
               <Link href="/runs" className="hover:text-foreground">Runs</Link>
+              <Link href="/terminal" className="hover:text-foreground">Terminal</Link>
             </nav>
           </div>
         </header>

@@ -113,7 +113,18 @@ def _sell_rungs(ticker: str, data: dict, positions: dict) -> list:
     """The +2% line off your cost; the chart ladder only for a position with no
     cost on file (manual entries)."""
     basis = (positions.get(ticker) or (0, 0))[1]
-    return [{"price": quick_win(basis), "rating": 1}] if basis else data.get("sells", [])
+    if not basis:
+        return data.get("sells", [])
+    return [{"price": sell_line(basis, data), "rating": 1}]
+
+
+def sell_line(basis: float, data: dict) -> float:
+    """Your own sell price if you set one (dashboard) for this cost basis,
+    else +2%. Buying more changes the cost, which retires the old price."""
+    custom = data.get("sell_at")
+    if custom and abs((data.get("sell_at_cost") or 0) - basis) < 0.005:
+        return custom
+    return quick_win(basis)
 
 
 def build_owned(holdings: dict, ratings: dict) -> list:
@@ -283,6 +294,13 @@ def _sync_broker():
 def run_report() -> tuple:
     """Run the ratings-based report. Returns (report_path, report_text)."""
     _sync_broker()
+    # Trendline rungs move to today's value before anything reads them.
+    try:
+        from .trendlines import refresh as _refresh_trends
+        for line in _refresh_trends():
+            print(f"  Trendline: {line}")
+    except Exception as e:
+        print(f"  Trendline refresh skipped: {e}")
     ratings = load_ratings()
     if not ratings:
         print("  No ratings found. Run rate_stocks.py first.")
@@ -512,7 +530,10 @@ def run_report() -> tuple:
     # or skipped never costs you a ticker. Same data, same timestamp.
     # AI grade from your research notes, on every line that has one
     notes = load_notes()
-    for item in buy_alerts + buy_near + sell_alerts + sell_near + zone_entries + zone_climbs:
+    t1_rows = _t1_rows(ratings, ticker_data)
+    t1_items = _t1_items(t1_rows, ratings, ticker_data, dark_pool, bench_now - held)
+    for item in (buy_alerts + buy_near + sell_alerts + sell_near + zone_entries
+                 + zone_climbs + t1_items):
         item["ai"] = (notes.get(item["ticker"]) or {}).get("ai")
 
     report_args = dict(
@@ -532,6 +553,7 @@ def run_report() -> tuple:
         dead=dead,
         holdings=holdings,
         quality=q_info,
+        t1=t1_rows,
     )
     path, text = write_ratings_report(**report_args)
     full_path, _ = write_ratings_report(**report_args, only_new=False)
@@ -555,6 +577,7 @@ def run_report() -> tuple:
          ("Climbed out of a zone - recovering", "recovering", zone_climbs),
          ("Buys - triggered", "buy", buy_alerts),
          ("Buys - approaching", "buy", buy_near),
+         ("T1 trendline - at or near your line", "t1", t1_items),
          ("Sells - triggered", "sell", sell_alerts),
          ("Sells - approaching", "sell", sell_near),
          ("Owned", "owned", build_owned(holdings, ratings))],
@@ -699,13 +722,49 @@ def _escalated_only(items: list) -> list:
     return [i for i in items if i.get("escalated")]
 
 
+def _t1_rows(ratings: dict, ticker_data: dict) -> list:
+    try:
+        from .trendlines import t1_rows
+        prices = {t: (d or {}).get("price") for t, d in ticker_data.items()}
+        return t1_rows(ratings, prices)
+    except Exception:
+        return []
+
+
+def _t1_items(rows: list, ratings: dict, ticker_data: dict, dark_pool: dict,
+              skip: set) -> list:
+    """T1 rows shaped like buy lines, for the HTML report's T1 section.
+
+    Price at or under the line is a hit (triggered); within T1_NEAR_PCT
+    above it is approaching. Rating 0 keeps T1 off the rung tabs. Benched
+    names are left out unless you hold them, the same as the rungs.
+    """
+    items = []
+    for r in rows:
+        t = r["ticker"]
+        if t in skip:
+            continue
+        td, data = ticker_data.get(t) or {}, ratings.get(t) or {}
+        high = td.get("high_52w")
+        items.append({
+            "ticker": t, "price": r["price"], "target": r["line"],
+            "rating": 0, "t1": True, "broken": r.get("broken"),
+            "pct_away": round(r["pct"], 1), "triggered": r["pct"] <= 0,
+            "earnings": td.get("earnings") or {}, "value": td.get("value") or {},
+            "dp": dark_pool.get(t), "zone": _zone(r["price"], high),
+            "rung_zone": _zone(r["line"], high), "ladder": ladder_number(data),
+            "rungs": len(data.get("buys", [])), "auto": data.get("source") == "auto",
+        })
+    return items
+
+
 def write_ratings_report(buy_alerts, buy_near,
                           sell_alerts, sell_near,
                           sector_rotation, sector_changes,
                           market_trends, market_context,
                           dp_as_of=None, snoozes=None, hidden=None,
                           zone_entries=None, zone_climbs=None, dead=None, holdings=None,
-                          quality=None, only_new=True) -> tuple:
+                          quality=None, t1=None, only_new=True) -> tuple:
     """Write the ratings report.
 
     only_new=True: flagged lines only - what is new or deeper since last run.
@@ -815,6 +874,19 @@ def write_ratings_report(buy_alerts, buy_near,
         L.append("")
         for item in watch_near:
             L.append(_fmt_item(item, "buy"))
+        L.append("")
+
+    # T1: your one trendline per stock, separate from the rungs
+    if t1:
+        hits = sum(1 for r in t1 if r["pct"] <= 0)
+        L.append(f"  >>> T1 TRENDLINE — {hits} hit, {len(t1) - hits} within 2.5% of their line <<<")
+        L.append("")
+        for r in t1:  # nearest/deepest first: hits (at or under the line) lead
+            where = "under" if r["pct"] <= 0 else "above"
+            tag = "HIT " if r["pct"] <= 0 else "    "
+            frozen = f"  (broke {r['broken']}, frozen)" if r.get("broken") else ""
+            L.append(f"  {tag}{r['ticker']:<6} ${r['price']:>9,.2f}  T1 ${r['line']:,.2f}  "
+                     f"{abs(r['pct']):.1f}% {where}{frozen}")
         L.append("")
 
     if buy_alerts:

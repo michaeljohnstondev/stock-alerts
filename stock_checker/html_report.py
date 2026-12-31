@@ -843,6 +843,8 @@ def _first(item: dict) -> list:
     # the left column is the rung, in stars: 4 stars = rung 4, 5 = watch price
     r = item.get("rating")
     stars = f'<span class="new">{"&#9733;" * r}</span>' if r else ""
+    if item.get("t1"):
+        stars = '<span class="new" title="your T1 trendline">T1</span>'
     auto = "$" if item.get("auto") else ""
     qty = _HELD.get(item["ticker"])
     owned = _td(f'<span class="above">$ {qty:g}</span>', qty) if qty else _td("", 0)
@@ -855,7 +857,7 @@ def _row(item: dict, side: str) -> str:
     pct, tgt = item["pct_away"], item["target"]
     # signed so sorting reads naturally: through the rung is negative
     dist = -abs(pct) if item["triggered"] else pct
-    if side == "buy":
+    if side in ("buy", "t1"):
         status = (f'<span class="below">{abs(pct):.1f}% below</span> ${tgt:.2f}'
                   if item["triggered"] else f'{pct:.1f}% above ${tgt:.2f}')
     else:
@@ -863,6 +865,9 @@ def _row(item: dict, side: str) -> str:
                   if item["triggered"] else f'{pct:.1f}% below ${tgt:.2f}')
     total = max(item.get("rungs", 0), item["rating"])
     rung = "watch price" if item["rating"] == 5 else f'{total} rungs'
+    if item.get("t1"):
+        rung = "T1 trendline" + (f' <span class="tags">(broke {item["broken"]})</span>'
+                                 if item.get("broken") else "")
     extra = []
     if item.get("ladder", 1) > 1:
         extra.append(f'ladder {item["ladder"]}')
@@ -1143,7 +1148,8 @@ def write_html_report(header: list, sections: list, ratings: dict, notes: dict,
     ov = _overview()
     sec_html, gaps = _sector_select(sections)
     tabs = [("all", "All"), ("cheaper", "Cheaper"), ("recovering", "Climbing")] + \
-           [(f"r{n}", "&#9733;" * n) for n in (5, 4, 3, 2, 1)] + [("sell", "Sells"), ("owned", "Owned")]
+           [("r5", "&#9733;" * 5), ("t1", "T1")] + \
+           [(f"r{n}", "&#9733;" * n) for n in (4, 3, 2, 1)] + [("sell", "Sells"), ("owned", "Owned")]
     total = sum(v for k, v in counts.items() if not k.startswith("r") and k != "owned")
     first = "overview" if ov else "all"  # the RADAR write-up opens first when there is one
     tab_html = '<div class="find"><input id="q" type="search" placeholder="Find ticker" ' \

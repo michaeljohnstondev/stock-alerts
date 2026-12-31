@@ -40,3 +40,14 @@ body {
   font-family: var(--font-geist-mono), ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
 }
+
+/* Terminal chart: over a draggable rung, beat the chart's own axis cursor. */
+.rung-grab, .rung-grab * { cursor: grab !important; }
+.rung-grabbing, .rung-grabbing * { cursor: grabbing !important; }
+
+/* Terminal: thin dark scrollbars instead of the bright browser default. */
+.terminal * { scrollbar-width: thin; scrollbar-color: #30363d transparent; }
+.terminal *::-webkit-scrollbar { width: 6px; height: 6px; }
+.terminal *::-webkit-scrollbar-track { background: transparent; }
+.terminal *::-webkit-scrollbar-thumb { background: #30363d; border-radius: 3px; }
+.terminal *::-webkit-scrollbar-thumb:hover { background: #484f58; }

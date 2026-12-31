@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
+from .dashboard import router as dashboard_router
 from .db import close_pool, fetch_all, fetch_one, open_pool
 from .models import (Alert, GradeBucket, Run, SectorRow, Stats, TickerDetail)
 
@@ -39,9 +40,11 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
-    allow_methods=["GET"],
+    allow_methods=["GET", "POST"],   # POST only for the dashboard's run buttons
     allow_headers=["*"],
 )
+
+app.include_router(dashboard_router)
 
 # Every query below reads from the most recent run. Defining "latest"
 # once keeps the endpoints honest about looking at the same snapshot.
